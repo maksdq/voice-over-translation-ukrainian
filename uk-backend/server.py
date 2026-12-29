@@ -667,6 +667,40 @@ async def build_translation_mp3(
             )
 
 
+def load_raw_client_segments(video_id: str, max_dur: float | None) -> tuple[list[Segment], str] | None:
+    raw_path = CACHE_DIR / f"{video_id}_raw_full.json"
+    if not raw_path.exists():
+        return None
+    try:
+        payload = json.loads(raw_path.read_text(encoding="utf-8"))
+        src_lang = str(payload.get("lang") or "en").split("-")[0]
+        raw_items = payload.get("segments") or []
+        segs: list[Segment] = []
+        for item in raw_items:
+            start = float(item["start"])
+            end = float(item["end"])
+            text = clean_caption_text(str(item.get("text") or ""))
+            if not text:
+                continue
+            if max_dur and start >= max_dur:
+                break
+            if max_dur:
+                end = min(end, max_dur)
+            segs.append(Segment(start=start, end=max(start + 0.2, end), text=text))
+        return merge_into_sentences(segs), src_lang
+    except Exception as exc:
+        print(f"[translate] Failed to load raw client segments for {video_id}: {exc}")
+        return None
+
+
+def save_raw_client_segments(video_id: str, raw_segments: list[dict], src_lang: str) -> None:
+    raw_path = CACHE_DIR / f"{video_id}_raw_full.json"
+    raw_path.write_text(
+        json.dumps({"lang": src_lang, "segments": raw_segments}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+
 async def _build_translation_mp3_unlocked(
     video_id: str,
     alias: str,
@@ -704,9 +738,14 @@ async def _build_translation_mp3_unlocked(
 
     need_save_json = False
     if not segments:
-        segments, src_lang = await asyncio.to_thread(
-            fetch_transcript, video_id, max_dur, from_lang
-        )
+        loaded_raw = load_raw_client_segments(video_id, max_dur)
+        if loaded_raw and loaded_raw[0]:
+            segments, src_lang = loaded_raw
+            print(f"[translate] Using {len(segments)} client-provided segments ({src_lang})")
+        else:
+            segments, src_lang = await asyncio.to_thread(
+                fetch_transcript, video_id, max_dur, from_lang
+            )
         if not segments:
             raise FileNotFoundError("Субтитри не знайдено")
 
@@ -837,14 +876,27 @@ async def handle_tts(request: web.Request) -> web.Response:
 
 
 async def handle_translate(request: web.Request) -> web.Response:
-    raw_id = request.query.get("videoId") or request.query.get("url") or ""
-    alias = (request.query.get("voice") or "auto").lower().strip()
+    body: dict = {}
+    if request.method == "POST":
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response(
+                {"translated": False, "status": 0, "message": "Invalid JSON body"},
+                status=400,
+                headers=CORS_HEADERS,
+            )
+
+    raw_id = str(body.get("videoId") or request.query.get("videoId") or request.query.get("url") or "")
+    alias = str(body.get("voice") or request.query.get("voice") or "auto").lower().strip()
     if alias not in VALID_VOICE_MODES:
         alias = "auto"
-    from_lang = (request.query.get("fromLang") or "").strip().lower() or None
+    from_lang_val = str(body.get("fromLang") or request.query.get("fromLang") or "").strip().lower()
+    from_lang = from_lang_val or None
+    check_cache = request.query.get("checkCache") == "1"
 
-    preview_raw = request.query.get("preview") or "0"
-    max_raw = request.query.get("max") or "0"
+    preview_raw = str(body.get("preview") or request.query.get("preview") or "0")
+    max_raw = str(body.get("max") or request.query.get("max") or "0")
     try:
         preview_dur = float(preview_raw)
         preview_dur = preview_dur if preview_dur > 0 else None
@@ -865,6 +917,11 @@ async def handle_translate(request: web.Request) -> web.Response:
             headers=CORS_HEADERS,
         )
 
+    # Save client-fetched YouTube subtitles so the server never hits YouTube from its datacenter IP
+    client_segments = body.get("segments")
+    if isinstance(client_segments, list) and client_segments:
+        save_raw_client_segments(video_id, client_segments, from_lang or "en")
+
     base_url = f"{request.scheme}://{request.host}"
     full_name, full_path, _ = cache_names(video_id, alias, None)
 
@@ -882,6 +939,9 @@ async def handle_translate(request: web.Request) -> web.Response:
             },
             headers=CORS_HEADERS,
         )
+
+    if check_cache:
+        return web.json_response({"translated": False, "cached": False}, headers=CORS_HEADERS)
 
     try:
         target_dur = preview_dur if preview_dur else max_dur
@@ -950,6 +1010,7 @@ def create_app() -> web.Application:
     app.router.add_get("/status", handle_status)
     app.router.add_get("/tts", handle_tts)
     app.router.add_get("/translate", handle_translate)
+    app.router.add_post("/translate", handle_translate)
     app.router.add_get("/audio/{filename}", handle_audio)
     return app
 

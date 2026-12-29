@@ -7,7 +7,7 @@
 // @name:ru        [VOT] - Закадровый перевод видео
 // @name:zh        [VOT] - 配音翻译
 // @namespace      vot
-// @version        1.12.15
+// @version        1.12.16
 // @author         Toil, SashaXser, MrSoczekXD, mynovelhost, sodapng
 // @description    Fork of voice-over-translation with Ukrainian Edge TTS backend (Ostap / Polina)
 // @description:de Sieh dir Videos in anderen Sprachen mit Voice-over-Übersetzung und Untertiteln in jedem Browser an
@@ -285,7 +285,7 @@
 // @grant          GM.xmlHttpRequest
 // @grant          window.focus
 // ==/UserScript==
-(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"d7fbea97-b3a6-4078-bc07-2d155bbbd9a9",l:288}}}catch(e){}})();
+(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"f2fd0327-cf89-4d7c-a5be-d0c89e7aa1cf",l:288}}}catch(e){}})();
 
 var vot = (function(exports) {
 	Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
@@ -11597,7 +11597,7 @@ var vot = (function(exports) {
 	}
 	function getRuntimeInfo() {
 		return {
-			version: "1.12.15",
+			version: "1.12.16",
 			environment: "master",
 			env: getEnvironmentInfo$1(),
 			debugIds: readDebugIdRegistry()
@@ -11608,7 +11608,7 @@ var vot = (function(exports) {
 			method: "POST",
 			headers: {
 				"Content-Type": "application/x-sentry-envelope",
-				"X-Sentry-Auth": buildAuthHeader("1.12.15")
+				"X-Sentry-Auth": buildAuthHeader("1.12.16")
 			},
 			body: buildEnvelope(event),
 			forceGmXhr: true,
@@ -12124,7 +12124,7 @@ var vot = (function(exports) {
 		return buildVersion || scriptVersion || "unknown";
 	}
 	function getRuntimeLocaleVersion() {
-		return resolveRuntimeLocaleVersion(String("1.12.15"), String(getGMInfo()?.script?.version || ""));
+		return resolveRuntimeLocaleVersion(String("1.12.16"), String(getGMInfo()?.script?.version || ""));
 	}
 	var LocalizationProvider = class {
 		lang;
@@ -33711,6 +33711,109 @@ var vot = (function(exports) {
 		const url = videoData.url || "";
 		return /(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(url) || /^[A-Za-z0-9_-]{11}$/.test(videoData.videoId || "");
 	}
+	function extractJsonObjectAfter(text, marker) {
+		const idx = text.indexOf(marker);
+		if (idx === -1) return null;
+		const start = text.indexOf("{", idx);
+		if (start === -1) return null;
+		let depth = 0;
+		let inStr = false;
+		let esc = false;
+		for (let i = start; i < text.length; i++) {
+			const ch = text[i];
+			if (inStr) {
+				if (esc) esc = false;
+				else if (ch === "\\") esc = true;
+				else if (ch === "\"") inStr = false;
+			} else if (ch === "\"") inStr = true;
+			else if (ch === "{") depth++;
+			else if (ch === "}") {
+				depth--;
+				if (depth === 0) try {
+					return JSON.parse(text.slice(start, i + 1));
+				} catch {
+					return null;
+				}
+			}
+		}
+		return null;
+	}
+	function pickCaptionTrack(tracks, preferredLang) {
+		if (!tracks.length) return null;
+		const nonAsr = tracks.filter((t) => t.kind !== "asr");
+		const findBy = (list, lang) => list.find((t) => (t.languageCode || "").toLowerCase().startsWith(lang));
+		if (preferredLang && preferredLang !== "auto") {
+			const pref = preferredLang.toLowerCase().split("-")[0];
+			const match = findBy(nonAsr, pref) || findBy(tracks, pref);
+			if (match) return match;
+		}
+		return findBy(nonAsr, "en") || findBy(tracks, "en") || findBy(nonAsr, "ru") || findBy(tracks, "ru") || findBy(nonAsr, "uk") || findBy(tracks, "uk") || nonAsr[0] || tracks[0];
+	}
+	function parseJson3(body) {
+		const data = JSON.parse(body);
+		const out = [];
+		for (const ev of data.events || []) {
+			if (!ev.segs || typeof ev.tStartMs !== "number") continue;
+			const text = ev.segs.map((s) => s.utf8 || "").join("").replace(/\s+/g, " ").trim();
+			if (!text) continue;
+			const start = ev.tStartMs / 1e3;
+			const dur = Math.max(.25, (ev.dDurationMs || 2e3) / 1e3);
+			out.push({
+				start,
+				end: start + dur,
+				text
+			});
+		}
+		return out;
+	}
+	function parseXmlCaptions(body) {
+		const doc = new DOMParser().parseFromString(body, "text/xml");
+		const nodes = Array.from(doc.querySelectorAll("text"));
+		const out = [];
+		for (const node of nodes) {
+			const text = (node.textContent || "").replace(/&#39;/g, "'").replace(/&quot;/g, "\"").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
+			if (!text) continue;
+			const start = Number.parseFloat(node.getAttribute("start") || "0");
+			const dur = Math.max(.25, Number.parseFloat(node.getAttribute("dur") || "2"));
+			out.push({
+				start,
+				end: start + dur,
+				text
+			});
+		}
+		return out;
+	}
+	async function fetchYoutubeCaptionsInBrowser(videoId, preferredLang) {
+		try {
+			const pageRes = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`, { credentials: "include" });
+			if (!pageRes.ok) return null;
+			const html = await pageRes.text();
+			const tracks = ((extractJsonObjectAfter(html, "ytInitialPlayerResponse =") || extractJsonObjectAfter(html, "\"ytInitialPlayerResponse\":"))?.captions)?.playerCaptionsTracklistRenderer?.captionTracks;
+			if (!Array.isArray(tracks) || tracks.length === 0) return null;
+			const track = pickCaptionTrack(tracks, preferredLang);
+			if (!track?.baseUrl) return null;
+			const lang = (track.languageCode || "en").split("-")[0];
+			const sep = track.baseUrl.includes("?") ? "&" : "?";
+			for (const url of [`${track.baseUrl}${sep}fmt=json3`, track.baseUrl]) try {
+				const res = await fetch(url, { credentials: "include" });
+				if (!res.ok) continue;
+				const body = (await res.text()).trim();
+				if (!body) continue;
+				const segments = body.startsWith("{") ? parseJson3(body) : parseXmlCaptions(body);
+				if (segments.length > 0) {
+					console.log("[VOT-UK] fetched captions in browser:", segments.length, lang);
+					return {
+						segments,
+						lang
+					};
+				}
+			} catch {}
+			return null;
+		} catch (err) {
+			console.warn("[VOT-UK] browser caption fetch failed:", err);
+			return null;
+		}
+	}
 	async function fetchAudioBlobUrl(url) {
 		console.log("[VOT-UK] downloading audio via GM_fetch:", url);
 		const audioBytes = await (await GM_fetch(url, {
@@ -33768,10 +33871,40 @@ var vot = (function(exports) {
 			};
 		}
 		const normalizedFrom = fromLang && fromLang !== "auto" ? `&fromLang=${encodeURIComponent(fromLang)}` : "";
-		const endpoint = `${UK_BACKEND_URL}/translate?videoId=${encodeURIComponent(target)}&voice=${encodeURIComponent(voice)}` + normalizedFrom + `&preview=120`;
-		console.log("[VOT-UK] requesting translation (fast preview):", endpoint);
-		const data = await (await GM_fetch(endpoint, {
-			method: "GET",
+		try {
+			const checkData = await (await GM_fetch(`${UK_BACKEND_URL}/translate?videoId=${encodeURIComponent(target)}&voice=${encodeURIComponent(voice)}${normalizedFrom}&checkCache=1`, {
+				method: "GET",
+				timeout: 15e3
+			})).json();
+			if (checkData?.translated && checkData.url) {
+				const blobUrl = await fetchAudioBlobUrl(checkData.url);
+				blobUrlCache.set(`${baseKey}:full`, blobUrl);
+				return {
+					status: VideoTranslationStatus.FINISHED,
+					translated: true,
+					url: blobUrl,
+					translationId: checkData.translationId || `uk-${target}-full`
+				};
+			}
+		} catch {}
+		const browserCaptions = /^[A-Za-z0-9_-]{11}$/.test(target) ? await fetchYoutubeCaptionsInBrowser(target, fromLang) : null;
+		const payload = {
+			videoId: target,
+			voice,
+			fromLang: browserCaptions?.lang || fromLang || "auto",
+			preview: 120,
+			...browserCaptions?.segments?.length ? { segments: browserCaptions.segments } : {}
+		};
+		console.log("[VOT-UK] POST /translate", {
+			videoId: target,
+			voice,
+			fromLang: payload.fromLang,
+			clientSegments: browserCaptions?.segments?.length ?? 0
+		});
+		const data = await (await GM_fetch(`${UK_BACKEND_URL}/translate`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(payload),
 			timeout: 12e4
 		})).json();
 		if (!data?.translated || !data.url) {
@@ -43837,7 +43970,7 @@ var vot = (function(exports) {
 	function createDefaultUpdaterInfo() {
 		return {
 			checkedAt: 0,
-			remoteVersion: "1.12.15"
+			remoteVersion: "1.12.16"
 		};
 	}
 	var [updaterInfo, setUpdaterInfo] = createStore(createDefaultUpdaterInfo());
@@ -43853,7 +43986,7 @@ var vot = (function(exports) {
 	function canCheckUpdate() {
 		return Date.now() - updaterInfo.checkedAt >= UPDATE_CHECK_INTERVAL;
 	}
-	var getAvailableUpdate = (version) => compareVersions(version, "1.12.15") > 0 ? version : false;
+	var getAvailableUpdate = (version) => compareVersions(version, "1.12.16") > 0 ? version : false;
 	async function checkUpdate() {
 		if (!canCheckUpdate()) return getAvailableUpdate(updaterInfo.remoteVersion);
 		let remoteVersion;
@@ -49794,4 +49927,4 @@ var vot = (function(exports) {
 	exports.bootstrapContentScript = bootstrapContentScript;
 	return exports;
 })({});
-//# debugId=d7fbea97-b3a6-4078-bc07-2d155bbbd9a9
+//# debugId=f2fd0327-cf89-4d7c-a5be-d0c89e7aa1cf

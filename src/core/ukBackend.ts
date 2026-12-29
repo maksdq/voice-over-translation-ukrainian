@@ -9,12 +9,167 @@ const UK_BACKEND_URL = "https://vot-uk.maksde.tech";
 const blobUrlCache = new Map<string, string>();
 const activePollTimers = new Map<string, ReturnType<typeof setInterval>>();
 
+export type UkVoiceMode = "auto" | "ostap" | "polina";
+
+type RawSegment = {
+  start: number;
+  end: number;
+  text: string;
+};
+
+type CaptionTrack = {
+  baseUrl?: string;
+  languageCode?: string;
+  kind?: string;
+};
+
 export function isYoutubeVideo(videoData: VideoData): boolean {
   const url = videoData.url || "";
   return (
     /(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(url) ||
     /^[A-Za-z0-9_-]{11}$/.test(videoData.videoId || "")
   );
+}
+
+function extractJsonObjectAfter(text: string, marker: string): Record<string, unknown> | null {
+  const idx = text.indexOf(marker);
+  if (idx === -1) return null;
+  const start = text.indexOf("{", idx);
+  if (start === -1) return null;
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === "\\") esc = true;
+      else if (ch === '"') inStr = false;
+    } else {
+      if (ch === '"') inStr = true;
+      else if (ch === "{") depth++;
+      else if (ch === "}") {
+        depth--;
+        if (depth === 0) {
+          try {
+            return JSON.parse(text.slice(start, i + 1)) as Record<string, unknown>;
+          } catch {
+            return null;
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function pickCaptionTrack(tracks: CaptionTrack[], preferredLang?: string): CaptionTrack | null {
+  if (!tracks.length) return null;
+  const nonAsr = tracks.filter((t) => t.kind !== "asr");
+  const findBy = (list: CaptionTrack[], lang: string) =>
+    list.find((t) => (t.languageCode || "").toLowerCase().startsWith(lang));
+
+  if (preferredLang && preferredLang !== "auto") {
+    const pref = preferredLang.toLowerCase().split("-")[0];
+    const match = findBy(nonAsr, pref) || findBy(tracks, pref);
+    if (match) return match;
+  }
+
+  return (
+    findBy(nonAsr, "en") ||
+    findBy(tracks, "en") ||
+    findBy(nonAsr, "ru") ||
+    findBy(tracks, "ru") ||
+    findBy(nonAsr, "uk") ||
+    findBy(tracks, "uk") ||
+    nonAsr[0] ||
+    tracks[0]
+  );
+}
+
+function parseJson3(body: string): RawSegment[] {
+  const data = JSON.parse(body) as {
+    events?: Array<{ tStartMs?: number; dDurationMs?: number; segs?: Array<{ utf8?: string }> }>;
+  };
+  const out: RawSegment[] = [];
+  for (const ev of data.events || []) {
+    if (!ev.segs || typeof ev.tStartMs !== "number") continue;
+    const text = ev.segs
+      .map((s) => s.utf8 || "")
+      .join("")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!text) continue;
+    const start = ev.tStartMs / 1000;
+    const dur = Math.max(0.25, (ev.dDurationMs || 2000) / 1000);
+    out.push({ start, end: start + dur, text });
+  }
+  return out;
+}
+
+function parseXmlCaptions(body: string): RawSegment[] {
+  const doc = new DOMParser().parseFromString(body, "text/xml");
+  const nodes = Array.from(doc.querySelectorAll("text"));
+  const out: RawSegment[] = [];
+  for (const node of nodes) {
+    const text = (node.textContent || "")
+      .replace(/&#39;/g, "'")
+      .replace(/&quot;/g, '"')
+      .replace(/&amp;/g, "&")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!text) continue;
+    const start = Number.parseFloat(node.getAttribute("start") || "0");
+    const dur = Math.max(0.25, Number.parseFloat(node.getAttribute("dur") || "2"));
+    out.push({ start, end: start + dur, text });
+  }
+  return out;
+}
+
+async function fetchYoutubeCaptionsInBrowser(
+  videoId: string,
+  preferredLang?: string,
+): Promise<{ segments: RawSegment[]; lang: string } | null> {
+  try {
+    const pageRes = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`, {
+      credentials: "include",
+    });
+    if (!pageRes.ok) return null;
+    const html = await pageRes.text();
+    const pr =
+      extractJsonObjectAfter(html, "ytInitialPlayerResponse =") ||
+      extractJsonObjectAfter(html, '"ytInitialPlayerResponse":');
+    const captions = pr?.captions as
+      | { playerCaptionsTracklistRenderer?: { captionTracks?: CaptionTrack[] } }
+      | undefined;
+    const tracks = captions?.playerCaptionsTracklistRenderer?.captionTracks;
+    if (!Array.isArray(tracks) || tracks.length === 0) return null;
+
+    const track = pickCaptionTrack(tracks, preferredLang);
+    if (!track?.baseUrl) return null;
+    const lang = (track.languageCode || "en").split("-")[0];
+
+    const sep = track.baseUrl.includes("?") ? "&" : "?";
+    for (const url of [`${track.baseUrl}${sep}fmt=json3`, track.baseUrl]) {
+      try {
+        const res = await fetch(url, { credentials: "include" });
+        if (!res.ok) continue;
+        const body = (await res.text()).trim();
+        if (!body) continue;
+        const segments = body.startsWith("{") ? parseJson3(body) : parseXmlCaptions(body);
+        if (segments.length > 0) {
+          console.log("[VOT-UK] fetched captions in browser:", segments.length, lang);
+          return { segments, lang };
+        }
+      } catch {
+        // try next candidate format
+      }
+    }
+    return null;
+  } catch (err) {
+    console.warn("[VOT-UK] browser caption fetch failed:", err);
+    return null;
+  }
 }
 
 async function fetchAudioBlobUrl(url: string): Promise<string> {
@@ -26,8 +181,6 @@ async function fetchAudioBlobUrl(url: string): Promise<string> {
   console.log("[VOT-UK] audio ready:", blobUrl, `${audioBlob.size} bytes`);
   return blobUrl;
 }
-
-export type UkVoiceMode = "auto" | "ostap" | "polina";
 
 function pollFullAudioInBackground(
   videoId: string,
@@ -43,7 +196,7 @@ function pollFullAudioInBackground(
     `&voice=${encodeURIComponent(voice)}`;
 
   let attempts = 0;
-  const maxAttempts = 60; // up to ~8 minutes
+  const maxAttempts = 60;
   const timer = setInterval(async () => {
     attempts += 1;
     if (attempts > maxAttempts) {
@@ -90,17 +243,59 @@ export async function requestUkTranslation(
     };
   }
 
+  // check server cache first so popular videos skip browser subtitle fetch completely
   const normalizedFrom =
     fromLang && fromLang !== "auto" ? `&fromLang=${encodeURIComponent(fromLang)}` : "";
-  const endpoint =
-    `${UK_BACKEND_URL}/translate` +
-    `?videoId=${encodeURIComponent(target)}` +
-    `&voice=${encodeURIComponent(voice)}` +
-    normalizedFrom +
-    `&preview=120`;
+  try {
+    const checkRes = await GM_fetch(
+      `${UK_BACKEND_URL}/translate?videoId=${encodeURIComponent(target)}&voice=${encodeURIComponent(voice)}${normalizedFrom}&checkCache=1`,
+      { method: "GET", timeout: 15000 },
+    );
+    const checkData = (await checkRes.json()) as {
+      translated?: boolean;
+      url?: string;
+      translationId?: string;
+    };
+    if (checkData?.translated && checkData.url) {
+      const blobUrl = await fetchAudioBlobUrl(checkData.url);
+      blobUrlCache.set(`${baseKey}:full`, blobUrl);
+      return {
+        status: VideoTranslationStatus.FINISHED,
+        translated: true,
+        url: blobUrl,
+        translationId: checkData.translationId || `uk-${target}-full`,
+      };
+    }
+  } catch {
+    // proceed to full translate request
+  }
 
-  console.log("[VOT-UK] requesting translation (fast preview):", endpoint);
-  const res = await GM_fetch(endpoint, { method: "GET", timeout: 120000 });
+  // fetch captions from user's home IP so YouTube never blocks the Oracle server
+  const browserCaptions = /^[A-Za-z0-9_-]{11}$/.test(target)
+    ? await fetchYoutubeCaptionsInBrowser(target, fromLang)
+    : null;
+
+  const payload = {
+    videoId: target,
+    voice,
+    fromLang: browserCaptions?.lang || fromLang || "auto",
+    preview: 120,
+    ...(browserCaptions?.segments?.length ? { segments: browserCaptions.segments } : {}),
+  };
+
+  console.log("[VOT-UK] POST /translate", {
+    videoId: target,
+    voice,
+    fromLang: payload.fromLang,
+    clientSegments: browserCaptions?.segments?.length ?? 0,
+  });
+
+  const res = await GM_fetch(`${UK_BACKEND_URL}/translate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    timeout: 120000,
+  });
   const data = (await res.json()) as {
     translated?: boolean;
     url?: string;
