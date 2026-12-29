@@ -29,6 +29,7 @@ CACHE_DIR = BASE_DIR / "cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 LOW_RAM = os.environ.get("LOW_RAM", "0").strip().lower() in {"1", "true", "yes"}
+DISABLE_SERVER_YTDLP = os.environ.get("DISABLE_SERVER_YTDLP", "0").strip().lower() in {"1", "true", "yes"}
 FFMPEG_WORKERS = int(os.environ.get("FFMPEG_WORKERS", "2" if LOW_RAM else "6"))
 TTS_CONCURRENCY = int(os.environ.get("TTS_CONCURRENCY", "6" if LOW_RAM else "10"))
 MAX_CONCURRENT_JOBS = int(os.environ.get("MAX_CONCURRENT_JOBS", "1" if LOW_RAM else "3"))
@@ -752,7 +753,7 @@ async def _build_translation_mp3_unlocked(
         await asyncio.to_thread(translate_segments_sync, segments, src_lang)
         need_save_json = True
 
-    if alias == "auto" and not loaded_voices:
+    if alias == "auto" and not loaded_voices and not DISABLE_SERVER_YTDLP:
         await asyncio.to_thread(detect_segment_voices_sync, video_id, segments, max_dur)
         need_save_json = True
 
@@ -799,23 +800,36 @@ async def _build_translation_mp3_unlocked(
 
 def schedule_full_background(video_id: str, alias: str, from_lang: str | None = None) -> None:
     full_name, full_path, _ = cache_names(video_id, alias, None)
-    if full_path.exists() and full_path.stat().st_size > 1000:
+    polina_name, polina_path, _ = cache_names(video_id, "polina", None)
+    need_primary = not (full_path.exists() and full_path.stat().st_size > 1000)
+    need_polina = alias == "auto" and not (polina_path.exists() and polina_path.stat().st_size > 1000)
+    if not need_primary and not need_polina:
         return
-    existing = BACKGROUND_TASKS.get(full_name)
+
+    task_key = f"{full_name}:chain"
+    existing = BACKGROUND_TASKS.get(task_key)
     if existing and not existing.done():
         return
 
     async def _runner() -> float:
+        dur = 0.0
         try:
-            _name, dur, _cnt, _el, _cached = await build_translation_mp3(
-                video_id, alias, None, from_lang
-            )
+            if need_primary:
+                _name, dur, _cnt, _el, _cached = await build_translation_mp3(
+                    video_id, alias, None, from_lang
+                )
+            if need_polina:
+                # reuses the exact same cached DeepL JSON (0 extra DeepL cost!)
+                _pname, pdur, _pcnt, _pel, _pcached = await build_translation_mp3(
+                    video_id, "polina", None, from_lang
+                )
+                dur = dur or pdur
             return dur
         except Exception as exc:
-            print(f"[background] Full build failed for {full_name}: {exc}")
-            return 0.0
+            print(f"[background] Full build failed for {task_key}: {exc}")
+            return dur
 
-    BACKGROUND_TASKS[full_name] = asyncio.create_task(_runner())
+    BACKGROUND_TASKS[task_key] = asyncio.create_task(_runner())
 
 
 async def handle_options(_request: web.Request) -> web.Response:
@@ -837,16 +851,25 @@ async def handle_status(request: web.Request) -> web.Response:
         return web.json_response({"ready": False, "error": str(exc)}, status=400, headers=CORS_HEADERS)
 
     full_name, full_path, _ = cache_names(video_id, alias, None)
+    polina_name, polina_path, _ = cache_names(video_id, "polina", None)
     base_url = f"{request.scheme}://{request.host}"
-    if full_path.exists() and full_path.stat().st_size > 1000:
-        return web.json_response(
-            {"ready": True, "url": f"{base_url}/audio/{full_name}", "translationId": f"uk-{video_id}-{alias}-full"},
-            headers=CORS_HEADERS,
-        )
 
-    task = BACKGROUND_TASKS.get(full_name)
+    ready = full_path.exists() and full_path.stat().st_size > 1000
+    polina_ready = polina_path.exists() and polina_path.stat().st_size > 1000
+    task = BACKGROUND_TASKS.get(f"{full_name}:chain") or BACKGROUND_TASKS.get(full_name)
     running = bool(task and not task.done())
-    return web.json_response({"ready": False, "running": running}, headers=CORS_HEADERS)
+
+    return web.json_response(
+        {
+            "ready": ready,
+            "url": f"{base_url}/audio/{full_name}" if ready else None,
+            "polinaReady": polina_ready,
+            "polinaUrl": f"{base_url}/audio/{polina_name}" if polina_ready else None,
+            "translationId": f"uk-{video_id}-{alias}-full" if ready else None,
+            "running": running,
+        },
+        headers=CORS_HEADERS,
+    )
 
 
 async def handle_tts(request: web.Request) -> web.Response:
@@ -925,14 +948,20 @@ async def handle_translate(request: web.Request) -> web.Response:
     base_url = f"{request.scheme}://{request.host}"
     full_name, full_path, _ = cache_names(video_id, alias, None)
 
-    # If the full audio is already cached, always serve it immediately!
+    # If the full audio is already cached, serve it immediately (and ensure polina builds in background for auto)
     if full_path.exists() and full_path.stat().st_size > 1000:
         print(f"[translate] Cache HIT {full_name}")
+        polina_name, polina_path, _ = cache_names(video_id, "polina", None)
+        polina_ready = polina_path.exists() and polina_path.stat().st_size > 1000
+        if alias == "auto" and not polina_ready:
+            schedule_full_background(video_id, alias, from_lang)
         return web.json_response(
             {
                 "translated": True,
                 "status": 1,
                 "url": f"{base_url}/audio/{full_name}",
+                "polinaReady": polina_ready,
+                "polinaUrl": f"{base_url}/audio/{polina_name}" if polina_ready else None,
                 "translationId": f"uk-{video_id}-{alias}-full",
                 "fullReady": True,
                 "message": "cached",

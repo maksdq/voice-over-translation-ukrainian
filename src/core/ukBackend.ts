@@ -239,7 +239,7 @@ async function fetchAudioBlobUrl(url: string): Promise<string> {
 function pollFullAudioInBackground(
   videoId: string,
   voice: UkVoiceMode,
-  onFullReady?: (fullBlobUrl: string) => void,
+  onTracksReady?: (tracks: { ostapUrl?: string; polinaUrl?: string }) => void,
 ): void {
   const key = `${videoId}:${voice}`;
   if (activePollTimers.has(key)) return;
@@ -250,7 +250,9 @@ function pollFullAudioInBackground(
     `&voice=${encodeURIComponent(voice)}`;
 
   let attempts = 0;
-  const maxAttempts = 60;
+  let gotOstap = false;
+  let gotPolina = false;
+  const maxAttempts = 90;
   const timer = setInterval(async () => {
     attempts += 1;
     if (attempts > maxAttempts) {
@@ -261,14 +263,37 @@ function pollFullAudioInBackground(
 
     try {
       const res = await GM_fetch(statusUrl, { method: "GET", timeout: 15000 });
-      const data = (await res.json()) as { ready?: boolean; url?: string };
-      if (data?.ready && data.url) {
-        clearInterval(timer);
-        activePollTimers.delete(key);
+      const data = (await res.json()) as {
+        ready?: boolean;
+        url?: string;
+        polinaReady?: boolean;
+        polinaUrl?: string;
+        running?: boolean;
+      };
+
+      const updates: { ostapUrl?: string; polinaUrl?: string } = {};
+      if (!gotOstap && data?.ready && data.url) {
+        gotOstap = true;
         const fullBlobUrl = await fetchAudioBlobUrl(data.url);
         blobUrlCache.set(`${key}:full`, fullBlobUrl);
-        console.log("[VOT-UK] full audio ready, swapping seamlessly:", key);
-        onFullReady?.(fullBlobUrl);
+        updates.ostapUrl = fullBlobUrl;
+        console.log("[VOT-UK] full Ostap/auto audio ready:", key);
+      }
+      if (!gotPolina && data?.polinaReady && data.polinaUrl) {
+        gotPolina = true;
+        const polinaBlobUrl = await fetchAudioBlobUrl(data.polinaUrl);
+        blobUrlCache.set(`${videoId}:polina:full`, polinaBlobUrl);
+        updates.polinaUrl = polinaBlobUrl;
+        console.log("[VOT-UK] full Polina audio ready for auto-gender switching:", videoId);
+      }
+
+      if (updates.ostapUrl || updates.polinaUrl) {
+        onTracksReady?.(updates);
+      }
+
+      if (gotOstap && (voice !== "auto" || gotPolina || !data?.running)) {
+        clearInterval(timer);
+        activePollTimers.delete(key);
       }
     } catch (err) {
       console.warn("[VOT-UK] status poll error:", err);
@@ -282,7 +307,7 @@ export async function requestUkTranslation(
   videoData: VideoData,
   voice: UkVoiceMode = "auto",
   fromLang?: string,
-  onFullReady?: (fullBlobUrl: string) => void,
+  onTracksReady?: (tracks: { ostapUrl?: string; polinaUrl?: string }) => void,
 ): Promise<VideoTranslationResponse> {
   const target = videoData.videoId || videoData.url;
   const baseKey = `${target}:${voice}`;
@@ -370,8 +395,11 @@ export async function requestUkTranslation(
   const blobUrl = await fetchAudioBlobUrl(data.url);
   if (data.fullReady) {
     blobUrlCache.set(`${baseKey}:full`, blobUrl);
-  } else {
-    pollFullAudioInBackground(target, voice, onFullReady);
+    onTracksReady?.({ ostapUrl: blobUrl });
+  }
+  // always poll when auto so polina track is fetched as soon as background build completes
+  if (!data.fullReady || voice === "auto") {
+    pollFullAudioInBackground(target, voice, onTracksReady);
   }
 
   return {

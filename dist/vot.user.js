@@ -7,7 +7,7 @@
 // @name:ru        [VOT] - Закадровый перевод видео
 // @name:zh        [VOT] - 配音翻译
 // @namespace      vot
-// @version        1.12.17
+// @version        1.12.18
 // @author         Toil, SashaXser, MrSoczekXD, mynovelhost, sodapng
 // @description    Fork of voice-over-translation with Ukrainian Edge TTS backend (Ostap / Polina)
 // @description:de Sieh dir Videos in anderen Sprachen mit Voice-over-Übersetzung und Untertiteln in jedem Browser an
@@ -285,7 +285,7 @@
 // @grant          GM.xmlHttpRequest
 // @grant          window.focus
 // ==/UserScript==
-(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"3e575e34-0792-4ecd-b331-b976495b5253",l:288}}}catch(e){}})();
+(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"73d51351-21dc-4c8e-a337-90e2635da3e1",l:288}}}catch(e){}})();
 
 var vot = (function(exports) {
 	Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
@@ -11597,7 +11597,7 @@ var vot = (function(exports) {
 	}
 	function getRuntimeInfo() {
 		return {
-			version: "1.12.17",
+			version: "1.12.18",
 			environment: "master",
 			env: getEnvironmentInfo$1(),
 			debugIds: readDebugIdRegistry()
@@ -11608,7 +11608,7 @@ var vot = (function(exports) {
 			method: "POST",
 			headers: {
 				"Content-Type": "application/x-sentry-envelope",
-				"X-Sentry-Auth": buildAuthHeader("1.12.17")
+				"X-Sentry-Auth": buildAuthHeader("1.12.18")
 			},
 			body: buildEnvelope(event),
 			forceGmXhr: true,
@@ -12124,7 +12124,7 @@ var vot = (function(exports) {
 		return buildVersion || scriptVersion || "unknown";
 	}
 	function getRuntimeLocaleVersion() {
-		return resolveRuntimeLocaleVersion(String("1.12.17"), String(getGMInfo()?.script?.version || ""));
+		return resolveRuntimeLocaleVersion(String("1.12.18"), String(getGMInfo()?.script?.version || ""));
 	}
 	var LocalizationProvider = class {
 		lang;
@@ -33860,12 +33860,14 @@ var vot = (function(exports) {
 		console.log("[VOT-UK] audio ready:", blobUrl, `${audioBlob.size} bytes`);
 		return blobUrl;
 	}
-	function pollFullAudioInBackground(videoId, voice, onFullReady) {
+	function pollFullAudioInBackground(videoId, voice, onTracksReady) {
 		const key = `${videoId}:${voice}`;
 		if (activePollTimers.has(key)) return;
 		const statusUrl = `${UK_BACKEND_URL}/status?videoId=${encodeURIComponent(videoId)}&voice=${encodeURIComponent(voice)}`;
 		let attempts = 0;
-		const maxAttempts = 60;
+		let gotOstap = false;
+		let gotPolina = false;
+		const maxAttempts = 90;
 		const timer = setInterval(async () => {
 			attempts += 1;
 			if (attempts > maxAttempts) {
@@ -33878,13 +33880,25 @@ var vot = (function(exports) {
 					method: "GET",
 					timeout: 15e3
 				})).json();
-				if (data?.ready && data.url) {
-					clearInterval(timer);
-					activePollTimers.delete(key);
+				const updates = {};
+				if (!gotOstap && data?.ready && data.url) {
+					gotOstap = true;
 					const fullBlobUrl = await fetchAudioBlobUrl(data.url);
 					blobUrlCache.set(`${key}:full`, fullBlobUrl);
-					console.log("[VOT-UK] full audio ready, swapping seamlessly:", key);
-					onFullReady?.(fullBlobUrl);
+					updates.ostapUrl = fullBlobUrl;
+					console.log("[VOT-UK] full Ostap/auto audio ready:", key);
+				}
+				if (!gotPolina && data?.polinaReady && data.polinaUrl) {
+					gotPolina = true;
+					const polinaBlobUrl = await fetchAudioBlobUrl(data.polinaUrl);
+					blobUrlCache.set(`${videoId}:polina:full`, polinaBlobUrl);
+					updates.polinaUrl = polinaBlobUrl;
+					console.log("[VOT-UK] full Polina audio ready for auto-gender switching:", videoId);
+				}
+				if (updates.ostapUrl || updates.polinaUrl) onTracksReady?.(updates);
+				if (gotOstap && (voice !== "auto" || gotPolina || !data?.running)) {
+					clearInterval(timer);
+					activePollTimers.delete(key);
 				}
 			} catch (err) {
 				console.warn("[VOT-UK] status poll error:", err);
@@ -33892,7 +33906,7 @@ var vot = (function(exports) {
 		}, 8e3);
 		activePollTimers.set(key, timer);
 	}
-	async function requestUkTranslation(videoData, voice = "auto", fromLang, onFullReady) {
+	async function requestUkTranslation(videoData, voice = "auto", fromLang, onTracksReady) {
 		const target = videoData.videoId || videoData.url;
 		const baseKey = `${target}:${voice}`;
 		const fullCached = blobUrlCache.get(`${baseKey}:full`);
@@ -33951,14 +33965,144 @@ var vot = (function(exports) {
 			};
 		}
 		const blobUrl = await fetchAudioBlobUrl(data.url);
-		if (data.fullReady) blobUrlCache.set(`${baseKey}:full`, blobUrl);
-		else pollFullAudioInBackground(target, voice, onFullReady);
+		if (data.fullReady) {
+			blobUrlCache.set(`${baseKey}:full`, blobUrl);
+			onTracksReady?.({ ostapUrl: blobUrl });
+		}
+		if (!data.fullReady || voice === "auto") pollFullAudioInBackground(target, voice, onTracksReady);
 		return {
 			status: VideoTranslationStatus.FINISHED,
 			translated: true,
 			url: blobUrl,
 			translationId: data.translationId || `uk-${target}`
 		};
+	}
+	// src/core/ukGenderSwitcher.ts
+	var activeState = null;
+	var createdSources = new WeakMap();
+	function detectPitchHz(buffer, sampleRate, gainComp) {
+		let rms = 0;
+		for (let i = 0; i < buffer.length; i++) {
+			const v = buffer[i] * gainComp;
+			rms += v * v;
+		}
+		rms = Math.sqrt(rms / buffer.length);
+		if (rms < .015) return null;
+		const size = buffer.length;
+		const minLag = Math.floor(sampleRate / 300);
+		const maxLag = Math.min(size - 1, Math.floor(sampleRate / 75));
+		let bestLag = -1;
+		let bestCorr = 0;
+		for (let lag = minLag; lag <= maxLag; lag++) {
+			let corr = 0;
+			let normA = 0;
+			let normB = 0;
+			for (let i = 0; i < size - lag; i += 2) {
+				const a = buffer[i];
+				const b = buffer[i + lag];
+				corr += a * b;
+				normA += a * a;
+				normB += b * b;
+			}
+			const denom = Math.sqrt(normA * normB);
+			if (denom > 0) {
+				const val = corr / denom;
+				if (val > bestCorr) {
+					bestCorr = val;
+					bestLag = lag;
+				}
+			}
+		}
+		if (bestCorr < .58 || bestLag <= 0) return null;
+		return sampleRate / bestLag;
+	}
+	function median(values) {
+		const sorted = [...values].sort((a, b) => a - b);
+		const mid = Math.floor(sorted.length / 2);
+		return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+	}
+	function stopGenderSwitcher() {
+		if (!activeState) return;
+		if (activeState.timer) {
+			clearInterval(activeState.timer);
+			activeState.timer = null;
+		}
+		activeState = null;
+	}
+	function startGenderSwitcher(video, onVoiceChange) {
+		if (!video) return;
+		stopGenderSwitcher();
+		try {
+			const AudioCtx = window.AudioContext || window.webkitAudioContext;
+			if (!AudioCtx) return;
+			let reused = createdSources.get(video);
+			if (!reused) {
+				const ctx = new AudioCtx();
+				const source = ctx.createMediaElementSource(video);
+				source.connect(ctx.destination);
+				reused = {
+					ctx,
+					source
+				};
+				createdSources.set(video, reused);
+			}
+			if (reused.ctx.state === "suspended") reused.ctx.resume().catch(() => {});
+			const analyser = reused.ctx.createAnalyser();
+			analyser.fftSize = 2048;
+			reused.source.connect(analyser);
+			const state = {
+				video,
+				audioCtx: reused.ctx,
+				source: reused.source,
+				analyser,
+				timer: null,
+				samples: [],
+				currentVoice: "ostap",
+				lastSwitchAt: 0,
+				confirmCount: 0,
+				pendingVoice: null,
+				onVoiceChange
+			};
+			const buf = new Float32Array(analyser.fftSize);
+			state.timer = setInterval(() => {
+				if (!activeState || state.video.paused || state.video.ended) return;
+				if (state.video.volume < .03) return;
+				analyser.getFloatTimeDomainData(buf);
+				const gainComp = Math.min(10, 1 / Math.max(.08, state.video.volume));
+				const hz = detectPitchHz(buf, state.audioCtx.sampleRate, gainComp);
+				if (!hz) return;
+				state.samples.push(hz);
+				if (state.samples.length > 10) state.samples.shift();
+				if (state.samples.length < 4) return;
+				const med = median(state.samples);
+				let candidate = null;
+				if (med < 150) candidate = "ostap";
+				else if (med > 160) candidate = "polina";
+				if (!candidate || candidate === state.currentVoice) {
+					state.pendingVoice = null;
+					state.confirmCount = 0;
+					return;
+				}
+				if (state.pendingVoice === candidate) state.confirmCount += 1;
+				else {
+					state.pendingVoice = candidate;
+					state.confirmCount = 1;
+				}
+				const now = Date.now();
+				if (state.confirmCount >= 3 && now - state.lastSwitchAt > 2500) {
+					state.currentVoice = candidate;
+					state.lastSwitchAt = now;
+					state.confirmCount = 0;
+					state.pendingVoice = null;
+					console.log(`[VOT-UK] Auto voice switch -> ${candidate} (${Math.round(med)} Hz)`);
+					state.onVoiceChange(candidate);
+				}
+			}, 250);
+			activeState = state;
+			console.log("[VOT-UK] Auto gender switcher started");
+		} catch (err) {
+			console.warn("[VOT-UK] Auto gender switcher unavailable:", err);
+		}
 	}
 	// src/core/translationHandler.ts
 	function summarizeTranslationResponse(response) {
@@ -34404,15 +34548,37 @@ var vot = (function(exports) {
 			this.etaCountdown.stop();
 		}
 		async requestTranslationWithLivelyFallback({ videoData, requestLang, responseLang, translationHelp, shouldSendFailedAudio, livelyDisabled, livelyVoiceAllowed }) {
-			if (isYoutubeVideo(videoData) && responseLang === "uk") return {
-				response: await requestUkTranslation(videoData, "auto", requestLang, (fullBlobUrl) => {
-					if (this.videoHandler.videoData?.videoId === videoData.videoId && this.videoHandler.translateToLang === "uk" && this.videoHandler.hasActiveSource()) this.videoHandler.updateTranslation(fullBlobUrl).catch((err) => {
-						debug.log("[VOT-UK] failed to swap full audio", err);
+			if (isYoutubeVideo(videoData) && responseLang === "uk") {
+				let ostapUrl;
+				let polinaUrl;
+				let currentGender = "ostap";
+				const applyIfActive = (url) => {
+					if (!url || this.videoHandler.videoData?.videoId !== videoData.videoId || this.videoHandler.translateToLang !== "uk" || !this.videoHandler.hasActiveSource()) return;
+					this.videoHandler.updateTranslation(url).catch((err) => {
+						debug.log("[VOT-UK] failed to swap audio track", err);
 					});
-				}),
-				useLivelyVoice: false,
-				livelyDisabled: true
-			};
+				};
+				const response = await requestUkTranslation(videoData, "auto", requestLang, (tracks) => {
+					if (tracks.ostapUrl) {
+						ostapUrl = tracks.ostapUrl;
+						if (currentGender === "ostap") applyIfActive(ostapUrl);
+					}
+					if (tracks.polinaUrl) {
+						polinaUrl = tracks.polinaUrl;
+						if (currentGender === "polina") applyIfActive(polinaUrl);
+					}
+				});
+				if (response.translated && response.url && !ostapUrl) ostapUrl = response.url;
+				startGenderSwitcher(this.videoHandler.video, (nextVoice) => {
+					currentGender = nextVoice;
+					applyIfActive(nextVoice === "polina" ? polinaUrl : ostapUrl);
+				});
+				return {
+					response,
+					useLivelyVoice: false,
+					livelyDisabled: true
+				};
+			}
 			let useLivelyVoice = !livelyDisabled && livelyVoiceAllowed && this.videoHandler.data?.useLivelyVoice !== false;
 			debug.log("[Translation] requesting translation from VOT client", {
 				videoId: videoData.videoId,
@@ -44005,7 +44171,7 @@ var vot = (function(exports) {
 	function createDefaultUpdaterInfo() {
 		return {
 			checkedAt: 0,
-			remoteVersion: "1.12.17"
+			remoteVersion: "1.12.18"
 		};
 	}
 	var [updaterInfo, setUpdaterInfo] = createStore(createDefaultUpdaterInfo());
@@ -44021,7 +44187,7 @@ var vot = (function(exports) {
 	function canCheckUpdate() {
 		return Date.now() - updaterInfo.checkedAt >= UPDATE_CHECK_INTERVAL;
 	}
-	var getAvailableUpdate = (version) => compareVersions(version, "1.12.17") > 0 ? version : false;
+	var getAvailableUpdate = (version) => compareVersions(version, "1.12.18") > 0 ? version : false;
 	async function checkUpdate() {
 		if (!canCheckUpdate()) return getAvailableUpdate(updaterInfo.remoteVersion);
 		let remoteVersion;
@@ -49962,4 +50128,4 @@ var vot = (function(exports) {
 	exports.bootstrapContentScript = bootstrapContentScript;
 	return exports;
 })({});
-//# debugId=3e575e34-0792-4ecd-b331-b976495b5253
+//# debugId=73d51351-21dc-4c8e-a337-90e2635da3e1
