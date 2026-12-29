@@ -33,6 +33,8 @@ DISABLE_SERVER_YTDLP = os.environ.get("DISABLE_SERVER_YTDLP", "0").strip().lower
 FFMPEG_WORKERS = int(os.environ.get("FFMPEG_WORKERS", "2" if LOW_RAM else "6"))
 TTS_CONCURRENCY = int(os.environ.get("TTS_CONCURRENCY", "6" if LOW_RAM else "10"))
 MAX_CONCURRENT_JOBS = int(os.environ.get("MAX_CONCURRENT_JOBS", "1" if LOW_RAM else "3"))
+# separate semaphore so heavy background full/polina builds never block a new video's fast preview!
+PREVIEW_SEMAPHORE = asyncio.Semaphore(max(1, MAX_CONCURRENT_JOBS))
 BUILD_SEMAPHORE = asyncio.Semaphore(MAX_CONCURRENT_JOBS)
 
 
@@ -662,7 +664,8 @@ async def build_translation_mp3(
             print(f"[translate] Cache HIT {mp3_name}")
             return mp3_name, 0.0, 0, 0.0, True
 
-        async with BUILD_SEMAPHORE:
+        sem = PREVIEW_SEMAPHORE if max_dur else BUILD_SEMAPHORE
+        async with sem:
             return await _build_translation_mp3_unlocked(
                 video_id, alias, max_dur, from_lang, mp3_name, cache_path, transcript_cache_path
             )
