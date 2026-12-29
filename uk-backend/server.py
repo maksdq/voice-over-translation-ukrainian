@@ -796,6 +796,7 @@ async def build_translation_mp3(
     max_dur: float | None,
     from_lang: str | None = None,
     video_url: str | None = None,
+    skip_if_uk: bool = False,
 ) -> tuple[str, float, int, float, bool]:
     """Build (or reuse cached) aligned Ukrainian MP3. Returns (mp3_name, duration, segments, elapsed, was_cached)."""
     mp3_name, cache_path, transcript_cache_path = cache_names(video_id, alias, max_dur)
@@ -808,7 +809,7 @@ async def build_translation_mp3(
         sem = PREVIEW_SEMAPHORE if max_dur else BUILD_SEMAPHORE
         async with sem:
             return await _build_translation_mp3_unlocked(
-                video_id, alias, max_dur, from_lang, mp3_name, cache_path, transcript_cache_path, video_url
+                video_id, alias, max_dur, from_lang, mp3_name, cache_path, transcript_cache_path, video_url, skip_if_uk
             )
 
 
@@ -855,6 +856,7 @@ async def _build_translation_mp3_unlocked(
     cache_path: Path,
     transcript_cache_path: Path,
     video_url: str | None = None,
+    skip_if_uk: bool = False,
 ) -> tuple[str, float, int, float, bool]:
     if cache_path.exists() and cache_path.stat().st_size > 1000:
         print(f"[translate] Cache HIT {mp3_name}")
@@ -908,6 +910,10 @@ async def _build_translation_mp3_unlocked(
                     raise yt_err
         if not segments:
             raise FileNotFoundError("У відео не знайдено мовлення")
+
+        if skip_if_uk and (src_lang or "").lower().split("-")[0] == "uk":
+            print(f"[translate] Skipping {video_id}: source language is already uk")
+            raise FileNotFoundError("Переклад вимкнено для українських відео")
 
         await asyncio.to_thread(translate_segments_sync, segments, src_lang)
         need_save_json = True
@@ -1082,7 +1088,18 @@ async def handle_translate(request: web.Request) -> web.Response:
         alias = "auto"
     from_lang_val = str(body.get("fromLang") or request.query.get("fromLang") or "").strip().lower()
     from_lang = from_lang_val or None
+    skip_if_uk_raw = body.get("skipIfUk")
+    if skip_if_uk_raw is None:
+        skip_if_uk_raw = request.query.get("skipIfUk")
+    skip_if_uk = str(skip_if_uk_raw).strip().lower() in {"1", "true", "yes"}
     check_cache = request.query.get("checkCache") == "1"
+
+    if skip_if_uk and from_lang and from_lang.split("-")[0] == "uk":
+        return web.json_response(
+            {"translated": False, "status": 0, "message": "Переклад вимкнено для українських відео"},
+            status=200,
+            headers=CORS_HEADERS,
+        )
 
     preview_raw = str(body.get("preview") or request.query.get("preview") or "0")
     max_raw = str(body.get("max") or request.query.get("max") or "0")
@@ -1141,7 +1158,7 @@ async def handle_translate(request: web.Request) -> web.Response:
     try:
         target_dur = preview_dur if preview_dur else max_dur
         mp3_name, dur, seg_count, elapsed, was_cached = await build_translation_mp3(
-            video_id, alias, target_dur, from_lang, video_url
+            video_id, alias, target_dur, from_lang, video_url, skip_if_uk
         )
         full_ready = target_dur is None
 
