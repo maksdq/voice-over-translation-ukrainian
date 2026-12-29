@@ -150,11 +150,33 @@ async function fetchYoutubeCaptionsInBrowser(
 ): Promise<{ segments: RawSegment[]; lang: string } | null> {
   try {
     // 1. try live timedtext URLs captured from YouTube player (they already contain &pot=)
-    const perfEntries = (performance.getEntriesByType?.("resource") || []) as Array<{ name?: string }>;
-    const liveTimedText = perfEntries
-      .map((e) => e.name || "")
-      .filter((u) => u.includes("/api/timedtext") && u.includes(`v=${videoId}`))
-      .reverse();
+    const getLiveTimedTextUrls = () => {
+      const perfEntries = (performance.getEntriesByType?.("resource") || []) as Array<{ name?: string }>;
+      return perfEntries
+        .map((e) => e.name || "")
+        .filter((u) => u.includes("/api/timedtext") && u.includes(`v=${videoId}`))
+        .reverse();
+    };
+
+    let liveTimedText = getLiveTimedTextUrls();
+    // if CC wasn't opened yet, briefly toggle YouTube's CC button so the player fetches a live &pot= URL
+    if (liveTimedText.length === 0) {
+      const ccBtn = document.querySelector<HTMLButtonElement>(".ytp-subtitles-button");
+      const wasOff = ccBtn && ccBtn.getAttribute("aria-pressed") === "false";
+      if (wasOff) {
+        ccBtn.click();
+        for (let i = 0; i < 6; i++) {
+          await new Promise((r) => setTimeout(r, 250));
+          liveTimedText = getLiveTimedTextUrls();
+          if (liveTimedText.length > 0) break;
+        }
+        // restore CC button back to its original state
+        if (ccBtn.getAttribute("aria-pressed") === "true") {
+          ccBtn.click();
+        }
+      }
+    }
+
     for (const url of liveTimedText.slice(0, 4)) {
       const segments = await tryFetchCaptionUrl(url);
       if (segments?.length) {
