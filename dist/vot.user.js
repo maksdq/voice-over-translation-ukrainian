@@ -7,7 +7,7 @@
 // @name:ru        [VOT] - Закадровый перевод видео
 // @name:zh        [VOT] - 配音翻译
 // @namespace      vot
-// @version        1.12.22
+// @version        1.12.23
 // @author         Toil, SashaXser, MrSoczekXD, mynovelhost, sodapng
 // @description    Fork of voice-over-translation with Ukrainian Edge TTS backend (Ostap / Polina)
 // @description:de Sieh dir Videos in anderen Sprachen mit Voice-over-Übersetzung und Untertiteln in jedem Browser an
@@ -285,7 +285,7 @@
 // @grant          GM.xmlHttpRequest
 // @grant          window.focus
 // ==/UserScript==
-(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"4735daed-b4a1-4050-bc8d-9f5a7cd9dcd9",l:288}}}catch(e){}})();
+(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"f5d61ad9-b4b0-4c84-81f7-9d1b2cbe087b",l:288}}}catch(e){}})();
 
 var vot = (function(exports) {
 	Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
@@ -11597,7 +11597,7 @@ var vot = (function(exports) {
 	}
 	function getRuntimeInfo() {
 		return {
-			version: "1.12.22",
+			version: "1.12.23",
 			environment: "master",
 			env: getEnvironmentInfo$1(),
 			debugIds: readDebugIdRegistry()
@@ -11608,7 +11608,7 @@ var vot = (function(exports) {
 			method: "POST",
 			headers: {
 				"Content-Type": "application/x-sentry-envelope",
-				"X-Sentry-Auth": buildAuthHeader("1.12.22")
+				"X-Sentry-Auth": buildAuthHeader("1.12.23")
 			},
 			body: buildEnvelope(event),
 			forceGmXhr: true,
@@ -12124,7 +12124,7 @@ var vot = (function(exports) {
 		return buildVersion || scriptVersion || "unknown";
 	}
 	function getRuntimeLocaleVersion() {
-		return resolveRuntimeLocaleVersion(String("1.12.22"), String(getGMInfo()?.script?.version || ""));
+		return resolveRuntimeLocaleVersion(String("1.12.23"), String(getGMInfo()?.script?.version || ""));
 	}
 	var LocalizationProvider = class {
 		lang;
@@ -33959,8 +33959,9 @@ var vot = (function(exports) {
 	async function requestUkTranslation(videoData, voice = "auto", fromLang, onTracksReady, videoEl) {
 		const isYt = isYoutubeVideo(videoData) && /^[A-Za-z0-9_-]{11}$/.test(videoData.videoId || "");
 		const videoUrl = videoData.url || window.location.href;
-		const target = isYt ? videoData.videoId : videoUrl;
-		const baseKey = `${target}:${voice}`;
+		const mediaId = videoData.videoId && videoData.videoId !== videoUrl ? videoData.videoId : "";
+		const target = isYt ? videoData.videoId : mediaId ? `${videoUrl}#${mediaId}` : videoEl?.currentSrc && !videoEl.currentSrc.startsWith("blob:") ? videoEl.currentSrc : videoUrl;
+		const baseKey = `${target}${!isYt && videoEl?.currentSrc ? `#${videoEl.currentSrc}` : ""}:${voice}`;
 		const fullCached = blobUrlCache.get(`${baseKey}:full`);
 		if (fullCached) {
 			console.log("[VOT-UK] reusing cached FULL blob URL", baseKey);
@@ -34618,8 +34619,9 @@ var vot = (function(exports) {
 				let ostapUrl;
 				let polinaUrl;
 				let currentGender = "ostap";
+				const targetVideoEl = this.videoHandler.video;
 				const applyIfActive = (url) => {
-					if (!url || this.videoHandler.videoData?.videoId !== videoData.videoId || this.videoHandler.translateToLang !== "uk" || !this.videoHandler.hasActiveSource()) return;
+					if (!url || this.videoHandler.video !== targetVideoEl || this.videoHandler.videoData?.videoId !== videoData.videoId || this.videoHandler.translateToLang !== "uk" || !this.videoHandler.hasActiveSource()) return;
 					this.videoHandler.updateTranslation(url).catch((err) => {
 						debug.log("[VOT-UK] failed to swap audio track", err);
 					});
@@ -44237,7 +44239,7 @@ var vot = (function(exports) {
 	function createDefaultUpdaterInfo() {
 		return {
 			checkedAt: 0,
-			remoteVersion: "1.12.22"
+			remoteVersion: "1.12.23"
 		};
 	}
 	var [updaterInfo, setUpdaterInfo] = createStore(createDefaultUpdaterInfo());
@@ -44253,7 +44255,7 @@ var vot = (function(exports) {
 	function canCheckUpdate() {
 		return Date.now() - updaterInfo.checkedAt >= UPDATE_CHECK_INTERVAL;
 	}
-	var getAvailableUpdate = (version) => compareVersions(version, "1.12.22") > 0 ? version : false;
+	var getAvailableUpdate = (version) => compareVersions(version, "1.12.23") > 0 ? version : false;
 	async function checkUpdate() {
 		if (!canCheckUpdate()) return getAvailableUpdate(updaterInfo.remoteVersion);
 		let remoteVersion;
@@ -50194,4 +50196,4 @@ var vot = (function(exports) {
 	exports.bootstrapContentScript = bootstrapContentScript;
 	return exports;
 })({});
-//# debugId=4735daed-b4a1-4050-bc8d-9f5a7cd9dcd9
+//# debugId=f5d61ad9-b4b0-4c84-81f7-9d1b2cbe087b

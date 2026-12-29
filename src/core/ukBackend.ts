@@ -384,8 +384,17 @@ export async function requestUkTranslation(
 ): Promise<VideoTranslationResponse> {
   const isYt = isYoutubeVideo(videoData) && /^[A-Za-z0-9_-]{11}$/.test(videoData.videoId || "");
   const videoUrl = videoData.url || window.location.href;
-  const target = isYt ? videoData.videoId : videoUrl;
-  const baseKey = `${target}:${voice}`;
+  const mediaId = videoData.videoId && videoData.videoId !== videoUrl ? videoData.videoId : "";
+  // On multi-video posts (e.g. X/Twitter threads/tweets), distinguish each video by its videoId (and DOM src for local cache)
+  const target = isYt
+    ? videoData.videoId
+    : mediaId
+      ? `${videoUrl}#${mediaId}`
+      : videoEl?.currentSrc && !videoEl.currentSrc.startsWith("blob:")
+        ? videoEl.currentSrc
+        : videoUrl;
+  const localSrcHint = !isYt && videoEl?.currentSrc ? `#${videoEl.currentSrc}` : "";
+  const baseKey = `${target}${localSrcHint}:${voice}`;
   const fullCached = blobUrlCache.get(`${baseKey}:full`);
   if (fullCached) {
     console.log("[VOT-UK] reusing cached FULL blob URL", baseKey);

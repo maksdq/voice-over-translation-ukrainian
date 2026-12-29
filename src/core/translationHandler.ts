@@ -837,9 +837,11 @@ export class VOTTranslationHandler {
       let polinaUrl: string | undefined;
       let currentGender: "ostap" | "polina" = "ostap";
 
+      const targetVideoEl = this.videoHandler.video;
       const applyIfActive = (url: string | undefined) => {
         if (
           !url ||
+          this.videoHandler.video !== targetVideoEl ||
           this.videoHandler.videoData?.videoId !== videoData.videoId ||
           (this.videoHandler.translateToLang as string) !== "uk" ||
           !this.videoHandler.hasActiveSource()
