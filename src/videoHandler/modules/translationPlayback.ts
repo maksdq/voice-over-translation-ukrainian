@@ -113,6 +113,9 @@ async function rollbackStaleAppliedSourceIfStillCurrent(
 export async function handlePlaybackResumedTranslationRefresh(
   this: VideoHandler,
 ): Promise<void> {
+  if (this.audioPlayer?.player?.src?.startsWith("blob:")) {
+    return;
+  }
   if (!this.videoData || this.videoData.isStream) {
     return;
   }
@@ -342,6 +345,7 @@ export async function refreshTranslationAudio(
 }
 
 export function proxifyAudio(this: VideoHandler, audioUrl: string): string {
+  if (audioUrl.startsWith("blob:")) return audioUrl;
   const proxiedAudioUrl = proxifyYandexAudioUrl(audioUrl, {
     translateProxyEnabled: this.data?.translateProxyEnabled,
     proxyWorkerHost: this.data?.proxyWorkerHost,
@@ -353,6 +357,7 @@ export function proxifyAudio(this: VideoHandler, audioUrl: string): string {
 }
 
 export function unproxifyAudio(this: VideoHandler, audioUrl: string): string {
+  if (audioUrl.startsWith("blob:")) return audioUrl;
   return unproxifyYandexAudioUrl(audioUrl);
 }
 
@@ -492,6 +497,15 @@ export async function updateTranslation(
   const resolvedAudioUrl = resolvedSource.nextAudioUrl;
   const applyResult = resolvedSource.applyResult;
   const appliedSourceUrl = applyResult.appliedSourceUrl;
+  if (audioUrl.startsWith("blob:")) {
+    console.log("[VOT-UK] applyResult:", applyResult.status, {
+      appliedSourceUrl,
+      videoPaused: this.video?.paused,
+      videoTime: this.video?.currentTime,
+      playerSrc: this.audioPlayer?.player?.src,
+      error: applyResult.status === "error" ? applyResult.error : undefined,
+    });
+  }
 
   if (applyResult.status === "stale") return;
 

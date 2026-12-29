@@ -1,0 +1,6 @@
+edge-tts
+youtube-transcript-api
+deep-translator
+requests
+yt-dlp
+numpy

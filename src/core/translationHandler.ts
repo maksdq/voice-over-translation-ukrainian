@@ -41,6 +41,7 @@ import { mapVotClientErrorForUi } from "./translationClientError";
 import { notifyTranslationFailureIfNeeded } from "./translationErrors";
 import { TranslationEtaCountdown } from "./translationEtaCountdown";
 import { createTranslationPollState } from "./translationPollScheduler";
+import { isYoutubeVideo, requestUkTranslation } from "./ukBackend";
 
 type TranslateVideoImplOptions = {
   disableLivelyVoice?: boolean;
@@ -829,6 +830,26 @@ export class VOTTranslationHandler {
     useLivelyVoice: boolean;
     livelyDisabled: boolean;
   }> {
+    // route ukrainian youtube translations to the local edge-tts backend
+    if (isYoutubeVideo(videoData) && (responseLang as string) === "uk") {
+      const response = await requestUkTranslation(
+        videoData,
+        "auto",
+        (fullBlobUrl) => {
+          if (
+            this.videoHandler.videoData?.videoId === videoData.videoId &&
+            (this.videoHandler.translateToLang as string) === "uk" &&
+            this.videoHandler.hasActiveSource()
+          ) {
+            this.videoHandler.updateTranslation(fullBlobUrl).catch((err) => {
+              debug.log("[VOT-UK] failed to swap full audio", err);
+            });
+          }
+        },
+      );
+      return { response, useLivelyVoice: false, livelyDisabled: true };
+    }
+
     let useLivelyVoice =
       !livelyDisabled &&
       livelyVoiceAllowed &&

@@ -6,7 +6,8 @@ src/audioDownloader/MAPPINGS.md
 src/audioDownloader/VM*.js
 
 keys/
-dist/
+dist/*
+!dist/vot.user.js
 dist-ext/
 
 .vscode

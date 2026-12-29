@@ -1,0 +1,8 @@
+.env
+.venv/
+cache/
+demo_samples/
+__pycache__/
+*.mp3
+*.wav
+*.json

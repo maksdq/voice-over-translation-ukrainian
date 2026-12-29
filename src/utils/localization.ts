@@ -24,12 +24,16 @@ const slavicLangs = new Set([
 ]);
 
 function resolveCalculatedResLang(baseLang: string): ResponseLang {
+  if (baseLang === "uk") {
+    return "uk" as ResponseLang;
+  }
+
   if (availableTTS.includes(baseLang as ResponseLang)) {
     return baseLang as ResponseLang;
   }
 
   if (slavicLangs.has(baseLang)) {
-    return "ru";
+    return "uk" as ResponseLang;
   }
 
   return "en";

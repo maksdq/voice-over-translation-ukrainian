@@ -168,7 +168,10 @@ export type LanguagePairSelectProps = {
 };
 function LanguagePairSelect(props: LanguagePairSelectProps): JSX.Element {
   const fromLangsOptions = genSelectOptionsByLangs(availableLangs);
-  const toLangsOptions = genSelectOptionsByLangs(availableTTS);
+  const toLangsOptions = genSelectOptionsByLangs([
+    "uk" as ResponseLang,
+    ...availableTTS.filter((lang) => lang !== "ru"),
+  ]);
 
   let videoControlsRef: SelectControls | undefined;
   let translationControlsRef: SelectControls | undefined;

@@ -1,0 +1,914 @@
+#!/usr/bin/env python3
+"""Local VOT-compatible backend powered by edge-tts (Ukrainian voices: Ostap & Polina).
+
+Endpoints:
+  GET /health
+  GET /tts?voice=ostap|polina&text=...&rate=+0%           -> audio/mpeg
+  GET /translate?videoId=<id>&voice=ostap|polina&max=0    -> VOT VideoTranslationResponse JSON
+  GET /audio/<filename>                                   -> audio/mpeg (supports HTTP Range)
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import os
+import re
+import subprocess
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import edge_tts
+from aiohttp import web
+
+BASE_DIR = Path(__file__).resolve().parent
+CACHE_DIR = BASE_DIR / "cache"
+CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _load_dotenv() -> None:
+    env_path = BASE_DIR / ".env"
+    if not env_path.exists():
+        return
+    for line in env_path.read_text(encoding="utf-8").splitlines():
+        raw = line.strip()
+        if not raw or raw.startswith("#") or "=" not in raw:
+            continue
+        k, v = raw.split("=", 1)
+        os.environ.setdefault(k.strip(), v.strip())
+
+
+_load_dotenv()
+
+VOICES = {
+    "ostap": "uk-UA-OstapNeural",
+    "polina": "uk-UA-PolinaNeural",
+}
+VALID_VOICE_MODES = {"ostap", "polina", "auto"}
+
+CORS_HEADERS = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "*",
+}
+
+
+@dataclass
+class Segment:
+    start: float
+    end: float
+    text: str
+    uk_text: str = ""
+    voice: str = "ostap"
+
+    @property
+    def duration(self) -> float:
+        return max(0.05, self.end - self.start)
+
+
+def extract_video_id(value: str) -> str:
+    raw = (value or "").strip()
+    if re.fullmatch(r"[A-Za-z0-9_-]{11}", raw):
+        return raw
+    match = re.search(r"(?:v=|/v/|/embed/|youtu\.be/|/shorts/)([A-Za-z0-9_-]{11})", raw)
+    if match:
+        return match.group(1)
+    raise ValueError(f"Invalid YouTube video ID or URL: {value}")
+
+
+STAGE_DIRECTION_RE = re.compile(
+    r"\[[^\]]*\]"  # [Music], [Applause], [Laughter], [ __ ], etc.
+    r"|\(\s*(?:music|applause|laughter|laughing|laughs|cheering|singing|sighs?|groans?|screaming|crying|coughing|snorts?|chuckles?|giggles?|silence|inaudible|музика|сміх|оплески|тиша)\s*\)",
+    re.IGNORECASE,
+)
+
+
+FILLER_WORDS_RE = re.compile(
+    r"(?<!\w)(?:"
+    r"u+h+|u+m+|e+r+m*|h+m+|m+h+m+|a+h+|"  # English fillers: uh, um, erm, er, hmm, mhm, ah
+    r"е+(?:-е+)?|е+м+|а-а+|х+м+|г+м+|м-м+"  # Ukrainian fillers: е, ее, е-е, ем, а-а, хм, гм, мм
+    r")(?=[,.\s!?…—-]|$)",
+    re.IGNORECASE,
+)
+
+
+def clean_caption_text(text: str) -> str:
+    """Strip non-speech caption tags like [Music], [Applause], ♪, >>, and filler sounds (uh/um/hmm)."""
+    cleaned = STAGE_DIRECTION_RE.sub(" ", text)
+    cleaned = cleaned.replace("♪", " ").replace("♫", " ").replace("♬", " ").replace("♩", " ")
+    cleaned = re.sub(r"(?:^|\s)>>+\s*", " ", cleaned)
+    cleaned = FILLER_WORDS_RE.sub(" ", cleaned)
+    # tidy up leftover punctuation from removed fillers
+    cleaned = re.sub(r"\s+([,.!?…])", r"\1", cleaned)
+    cleaned = re.sub(r"([,!?])\s*,+", r"\1", cleaned)
+    cleaned = re.sub(r",\s*(\.{2,}|…)", r"\1", cleaned)
+    cleaned = re.sub(r"(\.{2,}|…)\s*,", r"\1", cleaned)
+    cleaned = re.sub(r"^\s*[,—-]+\s*", "", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
+def fetch_transcript(video_id: str, max_duration: float | None = None) -> tuple[list[Segment], str]:
+    from youtube_transcript_api import YouTubeTranscriptApi
+
+    api = YouTubeTranscriptApi()
+    lang_code = "en"
+    try:
+        transcript = api.fetch(video_id, languages=["en", "uk", "ru", "de", "fr", "es", "pl"])
+        raw_items = list(transcript)
+        lang_code = getattr(transcript, "language_code", "en") or "en"
+    except Exception:
+        transcript_list = api.list(video_id)
+        first = next(iter(transcript_list))
+        lang_code = getattr(first, "language_code", "en") or "en"
+        raw_items = list(first.fetch())
+
+    segments: list[Segment] = []
+    for item in raw_items:
+        start = float(item.start if hasattr(item, "start") else item["start"])
+        dur = float(item.duration if hasattr(item, "duration") else item["duration"])
+        raw_text = str(item.text if hasattr(item, "text") else item["text"])
+        text = clean_caption_text(raw_text)
+        if not text:
+            continue
+        if max_duration and start >= max_duration:
+            break
+        end = start + max(0.2, dur)
+        if max_duration:
+            end = min(end, max_duration)
+        segments.append(Segment(start=start, end=end, text=text))
+
+    return merge_into_sentences(segments), lang_code.split("-")[0]
+
+
+def merge_into_sentences(
+    segments: list[Segment],
+    max_gap: float = 1.6,
+    max_duration: float = 18.0,
+    max_chars: int = 360,
+) -> list[Segment]:
+    """Merge short caption lines into complete sentences for natural Ukrainian grammar."""
+    if not segments:
+        return []
+
+    merged: list[Segment] = [segments[0]]
+    for seg in segments[1:]:
+        prev = merged[-1]
+        gap = seg.start - prev.end
+        combined_dur = seg.end - prev.start
+        combined_len = len(prev.text) + 1 + len(seg.text)
+        ends_sentence = prev.text.endswith((".", "!", "?", "…"))
+
+        if (
+            not ends_sentence
+            and gap <= max_gap
+            and combined_dur <= max_duration
+            and combined_len <= max_chars
+        ):
+            prev.text = f"{prev.text} {seg.text}".strip()
+            prev.end = max(prev.end, seg.end)
+        else:
+            merged.append(seg)
+
+    return merged
+
+
+def translate_segments_deepl(segments: list[Segment], source_lang: str, api_key: str) -> list[Segment]:
+    import requests
+
+    endpoint = (
+        "https://api-free.deepl.com/v2/translate"
+        if api_key.endswith(":fx")
+        else "https://api.deepl.com/v2/translate"
+    )
+    headers = {"Authorization": f"DeepL-Auth-Key {api_key}"}
+
+    # Map common ISO codes to DeepL source_lang if needed (omit for auto-detect if unsure)
+    deepl_src = source_lang.upper() if source_lang and source_lang.lower() not in {"auto", "und"} else None
+
+    chunk_size = 40
+    for i in range(0, len(segments), chunk_size):
+        batch = segments[i : i + chunk_size]
+        payload: dict[str, object] = {
+            "text": [s.text for s in batch],
+            "target_lang": "UK",
+        }
+        if deepl_src and deepl_src in {
+            "AR", "BG", "CS", "DA", "DE", "EL", "EN", "ES", "ET", "FI", "FR",
+            "HU", "ID", "IT", "JA", "KO", "LT", "LV", "NB", "NL", "PL", "PT",
+            "RO", "RU", "SK", "SL", "SV", "TR", "UK", "ZH",
+        }:
+            payload["source_lang"] = deepl_src
+
+        r = requests.post(endpoint, headers=headers, json=payload, timeout=30)
+        if r.status_code != 200:
+            raise RuntimeError(f"DeepL HTTP {r.status_code}: {r.text[:160]}")
+        translations = r.json().get("translations", [])
+        if len(translations) != len(batch):
+            raise RuntimeError("DeepL returned unexpected translation count")
+        for seg, tr_obj in zip(batch, translations):
+            seg.uk_text = clean_caption_text(tr_obj.get("text") or "")
+
+    segments[:] = [s for s in segments if s.uk_text]
+    print(f"[translate] DeepL translated {len(segments)} segments to Ukrainian")
+    return segments
+
+
+def translate_segments_sync(segments: list[Segment], source_lang: str = "en") -> list[Segment]:
+    if source_lang == "uk":
+        for seg in segments:
+            seg.uk_text = clean_caption_text(seg.text)
+        segments[:] = [s for s in segments if s.uk_text]
+        return segments
+
+    deepl_key = os.environ.get("DEEPL_API_KEY", "").strip()
+    if deepl_key:
+        try:
+            return translate_segments_deepl(segments, source_lang, deepl_key)
+        except Exception as exc:
+            print(f"[translate] DeepL failed ({exc}), falling back to MyMemory")
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    import requests
+
+    def _has_cyrillic(text: str) -> bool:
+        return any("\u0400" <= ch <= "\u04ff" for ch in text)
+
+    def _translate_one(seg: Segment) -> str:
+        # Try MyMemory directly (bypass deep-translator's misleading 429 bug)
+        for attempt in range(4):
+            try:
+                r = requests.get(
+                    "https://api.mymemory.translated.net/get",
+                    params={
+                        "q": seg.text[:480],
+                        "langpair": f"{source_lang}|uk",
+                        "de": "vot-uk-fork@example.com",
+                    },
+                    timeout=12,
+                )
+                if r.status_code == 429:
+                    time.sleep(0.8 * (attempt + 1))
+                    continue
+                if r.status_code == 200:
+                    data = r.json()
+                    tr = (data.get("responseData", {}).get("translatedText") or "").strip()
+                    if tr and "MYMEMORY WARNING" not in tr.upper():
+                        return tr
+            except Exception as exc:
+                print(f"[translate] MyMemory attempt {attempt + 1} error: {exc}")
+                time.sleep(0.5 * (attempt + 1))
+        return seg.text
+
+    # Gentle concurrency keeps MyMemory fast without triggering 429
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = list(pool.map(_translate_one, segments))
+
+    cyr_count = 0
+    for seg, tr in zip(segments, results):
+        cleaned = clean_caption_text(tr)
+        seg.uk_text = cleaned
+        if _has_cyrillic(cleaned):
+            cyr_count += 1
+
+    # drop any segment that became empty after cleaning
+    segments[:] = [s for s in segments if s.uk_text]
+
+    print(f"[translate] Translated {cyr_count}/{len(segments)} segments to Ukrainian")
+    if cyr_count == 0 and segments:
+        raise RuntimeError("Translation service rate-limited all segments (0 Ukrainian lines)")
+
+    return segments
+
+
+def download_analysis_audio(video_id: str, max_dur: float | None = None) -> Path | None:
+    """Download lightweight 16kHz mono WAV for fast F0 pitch gender detection."""
+    wav_suffix = f"{int(max_dur)}s" if max_dur else "full"
+    wav_path = CACHE_DIR / f"{video_id}_src_{wav_suffix}.wav"
+    full_wav_path = CACHE_DIR / f"{video_id}_src_full.wav"
+    if full_wav_path.exists() and full_wav_path.stat().st_size > 4000:
+        return full_wav_path
+    if wav_path.exists() and wav_path.stat().st_size > 4000:
+        return wav_path
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="vot_uk_src_") as tmp:
+            raw_pattern = str(Path(tmp) / "audio.%(ext)s")
+            cmd = [
+                str(BASE_DIR / ".venv" / "bin" / "yt-dlp"),
+                "--no-playlist",
+                "-f",
+                "worstaudio/bestaudio",
+                "-o",
+                raw_pattern,
+            ]
+            if max_dur:
+                cmd += ["--download-sections", f"*0-{int(max_dur) + 5}"]
+            cmd.append(f"https://www.youtube.com/watch?v={video_id}")
+            subprocess.run(cmd, capture_output=True, timeout=60, check=True)
+
+            downloaded = [p for p in Path(tmp).iterdir() if p.is_file() and p.stat().st_size > 1000]
+            if not downloaded:
+                return None
+
+            tmp_wav = wav_path.with_suffix(".tmp.wav")
+            ff_cmd = ["ffmpeg", "-y", "-i", str(downloaded[0])]
+            if max_dur:
+                ff_cmd += ["-t", str(int(max_dur) + 5)]
+            ff_cmd += ["-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(tmp_wav)]
+            subprocess.run(ff_cmd, capture_output=True, timeout=60, check=True)
+            tmp_wav.replace(wav_path)
+            return wav_path
+    except Exception as exc:
+        print(f"[gender] Could not download audio for {video_id}: {exc}")
+        return None
+
+
+def _estimate_segment_f0_hz(samples: "object", sr: int) -> float | None:
+    import numpy as np
+
+    arr = samples
+    if len(arr) < sr // 10:
+        return None
+
+    frame_len = int(sr * 0.04)  # 40ms frames
+    hop = int(sr * 0.025)       # 25ms hop
+    min_lag = max(1, int(sr / 300.0))  # 300 Hz max
+    max_lag = min(frame_len - 1, int(sr / 75.0))  # 75 Hz min
+
+    pitches: list[float] = []
+    # Cap frames per segment for speed on long merged sentences
+    starts = range(0, max(1, len(arr) - frame_len), hop)
+    step = max(1, len(starts) // 40)
+    for start in starts[::step]:
+        frame = arr[start : start + frame_len]
+        rms = float(np.sqrt(np.mean(frame * frame)))
+        if rms < 0.015:
+            continue
+        frame = frame - float(np.mean(frame))
+        # FFT-based autocorrelation (very fast)
+        fft_size = 1 << (frame_len * 2 - 1).bit_length()
+        spec = np.fft.rfft(frame, n=fft_size)
+        ac = np.fft.irfft(spec * np.conj(spec))[:frame_len]
+        if ac[0] <= 1e-8:
+            continue
+        ac = ac / ac[0]
+        window = ac[min_lag : max_lag + 1]
+        if window.size == 0:
+            continue
+        peak_idx = int(np.argmax(window))
+        peak_val = float(window[peak_idx])
+        if peak_val < 0.55:
+            continue
+        lag = min_lag + peak_idx
+        hz = sr / lag
+        if 75.0 <= hz <= 300.0:
+            pitches.append(hz)
+
+    if len(pitches) < 3:
+        return None
+    return float(np.median(pitches))
+
+
+def detect_segment_voices_sync(
+    video_id: str,
+    segments: list[Segment],
+    max_dur: float | None = None,
+) -> None:
+    """Assign 'ostap' (male) or 'polina' (female) to each segment via F0 pitch median."""
+    if not segments:
+        return
+    wav_path = download_analysis_audio(video_id, max_dur=max_dur)
+    if not wav_path:
+        return
+
+    try:
+        import wave
+
+        import numpy as np
+
+        with wave.open(str(wav_path), "rb") as wf:
+            sr = wf.getframerate()
+            raw = wf.readframes(wf.getnframes())
+        audio = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+
+        prev_voice = "ostap"
+        ostap_cnt = 0
+        polina_cnt = 0
+        for seg in segments:
+            s_idx = max(0, int(seg.start * sr))
+            e_idx = min(len(audio), int(seg.end * sr))
+            hz = _estimate_segment_f0_hz(audio[s_idx:e_idx], sr)
+            if hz is None:
+                seg.voice = prev_voice
+            elif hz < 150.0:
+                seg.voice = "ostap"
+            elif hz > 160.0:
+                seg.voice = "polina"
+            else:
+                seg.voice = prev_voice
+            prev_voice = seg.voice
+            if seg.voice == "polina":
+                polina_cnt += 1
+            else:
+                ostap_cnt += 1
+
+        print(f"[gender] {video_id}: ostap={ostap_cnt}, polina={polina_cnt}")
+    except Exception as exc:
+        print(f"[gender] F0 analysis failed for {video_id}: {exc}")
+
+
+async def synthesize_clip(
+    text: str,
+    voice_name: str,
+    out_path: Path,
+    sem: asyncio.Semaphore,
+    rate: str = "+12%",
+) -> None:
+    async with sem:
+        communicate = edge_tts.Communicate(text=text, voice=voice_name, rate=rate)
+        await communicate.save(str(out_path))
+
+
+def probe_duration(path: Path) -> float:
+    res = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return float(res.stdout.strip())
+
+
+def build_atempo_chain(speed: float) -> str:
+    parts: list[str] = []
+    rem = speed
+    while rem > 2.0:
+        parts.append("atempo=2.0")
+        rem /= 2.0
+    while rem < 0.5:
+        parts.append("atempo=0.5")
+        rem /= 0.5
+    parts.append(f"atempo={rem:.4f}")
+    return ",".join(parts)
+
+
+def align_and_mix_sync(
+    segments: list[Segment],
+    clip_paths: list[Path],
+    out_path: Path,
+    max_speed: float = 1.85,
+    max_drift_ms: int = 350,
+) -> float:
+    """Align synthesized clips tightly to subtitle timestamps with zero overlap and bounded drift."""
+    if not segments:
+        raise ValueError("No segments to mix.")
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    with tempfile.TemporaryDirectory(prefix="vot_uk_mix_") as tmp:
+        tmp_dir = Path(tmp)
+        gap_ms = 30
+
+        # Probe all clip durations in parallel
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            clip_durs = list(pool.map(probe_duration, clip_paths))
+
+        # Compute exact non-overlapping placements & ffmpeg filter chains sequentially (fast CPU math)
+        jobs: list[tuple[int, int, Path, Path, list[str]]] = []
+        cursor_ms = 0
+        for idx, (seg, clip, clip_dur) in enumerate(zip(segments, clip_paths, clip_durs)):
+            orig_start_ms = max(0, int(round(seg.start * 1000)))
+            actual_start_ms = min(max(orig_start_ms, cursor_ms), orig_start_ms + max_drift_ms)
+
+            if idx + 1 < len(segments):
+                next_orig_ms = max(orig_start_ms + 350, int(round(segments[idx + 1].start * 1000)))
+                slot_dur = max(0.35, (next_orig_ms - actual_start_ms - gap_ms) / 1000.0)
+            else:
+                slot_dur = max(seg.duration, clip_dur)
+
+            adj = tmp_dir / f"adj_{idx:04d}.wav"
+            # trim leading/trailing dead air that edge-tts inserts around every phrase
+            silence_trim = (
+                "silenceremove=start_periods=1:start_silence=0.04:start_threshold=-42dB,"
+                "areverse,"
+                "silenceremove=start_periods=1:start_silence=0.06:start_threshold=-42dB,"
+                "areverse"
+            )
+            filters: list[str] = [silence_trim]
+            if clip_dur > slot_dur:
+                speed = min(max_speed, clip_dur / slot_dur)
+                filters.append(build_atempo_chain(speed))
+                expected_dur = clip_dur / speed
+            else:
+                expected_dur = clip_dur
+
+            hard_cap = slot_dur + (max_drift_ms / 1000.0)
+            if idx + 1 < len(segments) and expected_dur > hard_cap:
+                fade_start = max(0.05, hard_cap - 0.08)
+                filters.append(f"atrim=0:{hard_cap:.3f}")
+                filters.append(f"afade=t=out:st={fade_start:.3f}:d=0.08")
+                expected_dur = hard_cap
+
+            jobs.append((idx, actual_start_ms, clip, adj, filters))
+            cursor_ms = actual_start_ms + int(round(expected_dur * 1000)) + gap_ms
+
+        def _render_clip(job: tuple[int, int, Path, Path, list[str]]) -> tuple[int, Path]:
+            _idx, start_ms, clip, adj, filters = job
+            cmd = ["ffmpeg", "-y", "-i", str(clip)]
+            if filters:
+                cmd += ["-filter:a", ",".join(filters)]
+            cmd += ["-ar", "24000", "-ac", "1", str(adj)]
+            subprocess.run(cmd, capture_output=True, check=True)
+            return (start_ms, adj)
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            adjusted = list(pool.map(_render_clip, jobs))
+
+        # Mix all adjusted clips in batches of 40 so long videos never hit ffmpeg limits
+        chunk_size = 40
+        chunk_wavs: list[Path] = []
+        for c_idx in range(0, len(adjusted), chunk_size):
+            batch = adjusted[c_idx : c_idx + chunk_size]
+            inputs: list[str] = []
+            parts: list[str] = []
+            labels: list[str] = []
+            for i, (delay_ms, wav) in enumerate(batch):
+                inputs += ["-i", str(wav)]
+                lbl = f"a{i}"
+                parts.append(f"[{i}:a]adelay={delay_ms}|{delay_ms}[{lbl}]")
+                labels.append(f"[{lbl}]")
+            fc = ";".join(parts) + f";{''.join(labels)}amix=inputs={len(labels)}:normalize=0:dropout_transition=0[out]"
+            chunk_out = tmp_dir / f"chunk_{c_idx:04d}.wav"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    *inputs,
+                    "-filter_complex",
+                    fc,
+                    "-map",
+                    "[out]",
+                    "-ar",
+                    "24000",
+                    "-ac",
+                    "1",
+                    str(chunk_out),
+                ],
+                capture_output=True,
+                check=True,
+            )
+            chunk_wavs.append(chunk_out)
+
+        tmp_mp3 = out_path.with_suffix(".tmp.mp3")
+        if len(chunk_wavs) == 1:
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-i",
+                    str(chunk_wavs[0]),
+                    "-c:a",
+                    "libmp3lame",
+                    "-b:a",
+                    "128k",
+                    str(tmp_mp3),
+                ],
+                capture_output=True,
+                check=True,
+            )
+        else:
+            inputs = []
+            labels = []
+            for i, cw in enumerate(chunk_wavs):
+                inputs += ["-i", str(cw)]
+                labels.append(f"[{i}:a]")
+            fc = f"{''.join(labels)}amix=inputs={len(labels)}:normalize=0:dropout_transition=0[out]"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    *inputs,
+                    "-filter_complex",
+                    fc,
+                    "-map",
+                    "[out]",
+                    "-c:a",
+                    "libmp3lame",
+                    "-b:a",
+                    "128k",
+                    str(tmp_mp3),
+                ],
+                capture_output=True,
+                check=True,
+            )
+        tmp_mp3.replace(out_path)
+
+    return probe_duration(out_path)
+
+
+# In-flight locks & background tasks so parallel requests never duplicate work
+IN_FLIGHT: dict[str, asyncio.Lock] = {}
+BACKGROUND_TASKS: dict[str, asyncio.Task[float]] = {}
+
+
+def cache_names(video_id: str, alias: str, max_dur: float | None) -> tuple[str, Path, Path]:
+    suffix = f"{int(max_dur)}s" if max_dur else "full"
+    mp3_name = f"{video_id}_{alias}_{suffix}.mp3"
+    return mp3_name, CACHE_DIR / mp3_name, CACHE_DIR / f"{video_id}_{suffix}.json"
+
+
+async def build_translation_mp3(video_id: str, alias: str, max_dur: float | None) -> tuple[str, float, int, float, bool]:
+    """Build (or reuse cached) aligned Ukrainian MP3. Returns (mp3_name, duration, segments, elapsed, was_cached)."""
+    mp3_name, cache_path, transcript_cache_path = cache_names(video_id, alias, max_dur)
+    lock = IN_FLIGHT.setdefault(mp3_name, asyncio.Lock())
+    async with lock:
+        if cache_path.exists() and cache_path.stat().st_size > 1000:
+            print(f"[translate] Cache HIT {mp3_name}")
+            return mp3_name, 0.0, 0, 0.0, True
+
+        t0 = time.monotonic()
+        suffix = f"{int(max_dur)}s" if max_dur else "full"
+        print(f"[translate] Start {video_id} ({alias}, max={suffix})")
+
+        segments: list[Segment] = []
+        loaded_voices = False
+        if transcript_cache_path.exists():
+            cached_items = json.loads(transcript_cache_path.read_text(encoding="utf-8"))
+            segments = [
+                Segment(
+                    start=float(item["start"]),
+                    end=float(item["end"]),
+                    text=item["text"],
+                    uk_text=item["uk_text"],
+                    voice=item.get("voice") or "ostap",
+                )
+                for item in cached_items
+                if (item.get("uk_text") or "").strip()
+            ]
+            loaded_voices = all("voice" in item for item in cached_items)
+            print(f"[translate] Loaded {len(segments)} cached translated segments")
+
+        need_save_json = False
+        if not segments:
+            segments, src_lang = await asyncio.to_thread(fetch_transcript, video_id, max_dur)
+            if not segments:
+                raise FileNotFoundError("Субтитри не знайдено")
+
+            await asyncio.to_thread(translate_segments_sync, segments, src_lang)
+            need_save_json = True
+
+        if alias == "auto" and not loaded_voices:
+            await asyncio.to_thread(detect_segment_voices_sync, video_id, segments, max_dur)
+            need_save_json = True
+
+        if need_save_json:
+            transcript_cache_path.write_text(
+                json.dumps(
+                    [
+                        {
+                            "start": round(s.start, 3),
+                            "end": round(s.end, 3),
+                            "text": s.text,
+                            "uk_text": s.uk_text,
+                            "voice": s.voice,
+                        }
+                        for s in segments
+                    ],
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+
+        sem = asyncio.Semaphore(10)
+        with tempfile.TemporaryDirectory(prefix="vot_uk_clips_") as tmp:
+            tmp_dir = Path(tmp)
+            clip_paths = [tmp_dir / f"seg_{i:04d}.mp3" for i in range(len(segments))]
+            await asyncio.gather(
+                *(
+                    synthesize_clip(
+                        seg.uk_text,
+                        VOICES.get(seg.voice if alias == "auto" else alias, VOICES["ostap"]),
+                        path,
+                        sem,
+                    )
+                    for seg, path in zip(segments, clip_paths)
+                )
+            )
+            dur = await asyncio.to_thread(align_and_mix_sync, segments, clip_paths, cache_path)
+
+        elapsed = time.monotonic() - t0
+        print(f"[translate] Done {video_id} ({suffix}): {len(segments)} segs, audio={dur:.1f}s in {elapsed:.1f}s")
+        return mp3_name, dur, len(segments), elapsed, False
+
+
+def schedule_full_background(video_id: str, alias: str) -> None:
+    full_name, full_path, _ = cache_names(video_id, alias, None)
+    if full_path.exists() and full_path.stat().st_size > 1000:
+        return
+    existing = BACKGROUND_TASKS.get(full_name)
+    if existing and not existing.done():
+        return
+
+    async def _runner() -> float:
+        try:
+            _name, dur, _cnt, _el, _cached = await build_translation_mp3(video_id, alias, None)
+            return dur
+        except Exception as exc:
+            print(f"[background] Full build failed for {full_name}: {exc}")
+            return 0.0
+
+    BACKGROUND_TASKS[full_name] = asyncio.create_task(_runner())
+
+
+async def handle_options(_request: web.Request) -> web.Response:
+    return web.Response(status=204, headers=CORS_HEADERS)
+
+
+async def handle_health(_request: web.Request) -> web.Response:
+    return web.json_response({"ok": True, "voices": list(VOICES.keys())}, headers=CORS_HEADERS)
+
+
+async def handle_status(request: web.Request) -> web.Response:
+    raw_id = request.query.get("videoId") or request.query.get("url") or ""
+    alias = (request.query.get("voice") or "auto").lower().strip()
+    if alias not in VALID_VOICE_MODES:
+        alias = "auto"
+    try:
+        video_id = extract_video_id(raw_id)
+    except ValueError as exc:
+        return web.json_response({"ready": False, "error": str(exc)}, status=400, headers=CORS_HEADERS)
+
+    full_name, full_path, _ = cache_names(video_id, alias, None)
+    base_url = f"{request.scheme}://{request.host}"
+    if full_path.exists() and full_path.stat().st_size > 1000:
+        return web.json_response(
+            {"ready": True, "url": f"{base_url}/audio/{full_name}", "translationId": f"uk-{video_id}-{alias}-full"},
+            headers=CORS_HEADERS,
+        )
+
+    task = BACKGROUND_TASKS.get(full_name)
+    running = bool(task and not task.done())
+    return web.json_response({"ready": False, "running": running}, headers=CORS_HEADERS)
+
+
+async def handle_tts(request: web.Request) -> web.Response:
+    text = (request.query.get("text") or "").strip()
+    if not text:
+        return web.json_response({"error": "Missing 'text' parameter"}, status=400, headers=CORS_HEADERS)
+
+    alias = (request.query.get("voice") or "ostap").lower().strip()
+    voice = VOICES.get(alias, alias)
+    rate = (request.query.get("rate") or "+12%").strip()
+
+    buf = io.BytesIO()
+    communicate = edge_tts.Communicate(text=text, voice=voice, rate=rate)
+    async for chunk in communicate.stream():
+        if chunk.get("type") == "audio":
+            buf.write(chunk["data"])
+
+    audio_bytes = buf.getvalue()
+    if not audio_bytes:
+        return web.json_response({"error": "Empty audio from edge-tts"}, status=502, headers=CORS_HEADERS)
+
+    return web.Response(
+        body=audio_bytes,
+        content_type="audio/mpeg",
+        headers={**CORS_HEADERS, "Cache-Control": "no-store"},
+    )
+
+
+async def handle_translate(request: web.Request) -> web.Response:
+    raw_id = request.query.get("videoId") or request.query.get("url") or ""
+    alias = (request.query.get("voice") or "auto").lower().strip()
+    if alias not in VALID_VOICE_MODES:
+        alias = "auto"
+
+    preview_raw = request.query.get("preview") or "0"
+    max_raw = request.query.get("max") or "0"
+    try:
+        preview_dur = float(preview_raw)
+        preview_dur = preview_dur if preview_dur > 0 else None
+    except ValueError:
+        preview_dur = None
+    try:
+        max_dur = float(max_raw)
+        max_dur = max_dur if max_dur > 0 else None
+    except ValueError:
+        max_dur = None
+
+    try:
+        video_id = extract_video_id(raw_id)
+    except ValueError as exc:
+        return web.json_response(
+            {"translated": False, "status": 0, "message": str(exc)},
+            status=400,
+            headers=CORS_HEADERS,
+        )
+
+    base_url = f"{request.scheme}://{request.host}"
+    full_name, full_path, _ = cache_names(video_id, alias, None)
+
+    # If the full audio is already cached, always serve it immediately!
+    if full_path.exists() and full_path.stat().st_size > 1000:
+        print(f"[translate] Cache HIT {full_name}")
+        return web.json_response(
+            {
+                "translated": True,
+                "status": 1,
+                "url": f"{base_url}/audio/{full_name}",
+                "translationId": f"uk-{video_id}-{alias}-full",
+                "fullReady": True,
+                "message": "cached",
+            },
+            headers=CORS_HEADERS,
+        )
+
+    try:
+        target_dur = preview_dur if preview_dur else max_dur
+        mp3_name, dur, seg_count, elapsed, was_cached = await build_translation_mp3(video_id, alias, target_dur)
+        full_ready = target_dur is None
+
+        # Kick off full background generation while the user starts watching the preview!
+        if preview_dur and not full_ready:
+            schedule_full_background(video_id, alias)
+
+        return web.json_response(
+            {
+                "translated": True,
+                "status": 1,
+                "url": f"{base_url}/audio/{mp3_name}",
+                "translationId": f"uk-{video_id}-{alias}-{'preview' if preview_dur else 'full'}",
+                "duration": round(dur, 2),
+                "segments": seg_count,
+                "elapsed": round(elapsed, 2),
+                "fullReady": full_ready,
+                "message": "cached" if was_cached else "",
+            },
+            headers=CORS_HEADERS,
+        )
+    except FileNotFoundError as exc:
+        return web.json_response(
+            {"translated": False, "status": 0, "message": str(exc)},
+            status=404,
+            headers=CORS_HEADERS,
+        )
+    except Exception as exc:
+        print(f"[translate] Failed {video_id}: {exc}")
+        return web.json_response(
+            {"translated": False, "status": 0, "message": str(exc)},
+            status=500,
+            headers=CORS_HEADERS,
+        )
+
+
+async def handle_audio(request: web.Request) -> web.StreamResponse:
+    filename = request.match_info["filename"]
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+\.mp3", filename):
+        return web.Response(status=400, headers=CORS_HEADERS)
+
+    file_path = CACHE_DIR / filename
+    if not file_path.exists():
+        return web.Response(status=404, headers=CORS_HEADERS)
+
+    resp = web.FileResponse(
+        path=file_path,
+        headers={
+            **CORS_HEADERS,
+            "Content-Type": "audio/mpeg",
+            "Accept-Ranges": "bytes",
+        },
+    )
+    return resp
+
+
+def create_app() -> web.Application:
+    app = web.Application()
+    app.router.add_route("OPTIONS", "/{tail:.*}", handle_options)
+    app.router.add_get("/health", handle_health)
+    app.router.add_get("/status", handle_status)
+    app.router.add_get("/tts", handle_tts)
+    app.router.add_get("/translate", handle_translate)
+    app.router.add_get("/audio/{filename}", handle_audio)
+    return app
+
+
+if __name__ == "__main__":
+    host = os.environ.get("VOT_UK_HOST", "127.0.0.1")
+    port = int(os.environ.get("VOT_UK_PORT", "8787"))
+    print(f"VOT-UK backend listening on http://{host}:{port}")
+    web.run_app(create_app(), host=host, port=port, print=None)

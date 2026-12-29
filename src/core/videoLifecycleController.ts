@@ -374,7 +374,10 @@ export class VideoLifecycleController {
       return;
     }
 
-    this.host.translateToLang = this.host.data.responseLanguage ?? "ru";
+    this.host.translateToLang =
+      (this.host.data.responseLanguage as string) === "ru"
+        ? ("uk" as ResponseLang)
+        : (this.host.data.responseLanguage ?? ("uk" as ResponseLang));
     this.host.setSelectMenuValues(
       this.host.videoData.detectedLanguage,
       this.host.videoData.responseLanguage,

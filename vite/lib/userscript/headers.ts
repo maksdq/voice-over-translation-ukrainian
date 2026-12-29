@@ -14,7 +14,8 @@ function buildUserscriptMeta(
   localeEntries: Array<[string, LocaleHeadersFile]>,
 ): UserscriptHeader {
   const baseMeta = getHeaders<UserscriptHeader>();
-  const finalUrl = `${getReleaseDownloadBase(repoUpdateBranch)}/${filename}.user.js`;
+  const forkRepoUrl = "https://github.com/maksdq/voice-over-translation-ukrainian";
+  const finalUrl = `https://raw.githubusercontent.com/maksdq/voice-over-translation-ukrainian/master/dist/${filename}.user.js`;
   const baseMatch = Array.isArray(baseMeta.match)
     ? baseMeta.match
     : [baseMeta.match];
@@ -22,10 +23,10 @@ function buildUserscriptMeta(
   const userscript: UserscriptHeader = {
     ...baseMeta,
     match,
-    homepageURL: repositoryUrl,
+    homepageURL: forkRepoUrl,
     updateURL: finalUrl,
     downloadURL: finalUrl,
-    supportURL: `${repositoryUrl}/issues`,
+    supportURL: `${forkRepoUrl}/issues`,
   };
 
   for (const [locale, headers] of localeEntries) {
@@ -64,7 +65,7 @@ export function formatUserscriptHeader(options: {
     options.repoUpdateBranch,
     options.localeEntries,
   );
-  const sourceUrl = `${repositoryUrl}.git`;
+  const sourceUrl = "https://github.com/maksdq/voice-over-translation-ukrainian.git";
   const grants = [...options.grants];
   const orderedEntries: Array<[string, HeaderFieldValue]> = [
     ["name", meta.name],

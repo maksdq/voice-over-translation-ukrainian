@@ -53,9 +53,6 @@ export function SettingsDialog(props: SettingsDialogProps): JSX.Element {
       title={t("VOTSettings")}
       footer={<SettingsFooter {...props.footer} />}
     >
-      <SettingsSection title={t("VOTMyAccount")} isOpen={true}>
-        <AccountMenu {...props.account} />
-      </SettingsSection>
       <SettingsTranslationSection {...props.translation} />
       <SettingsHotkeySection {...props.hotkeys} />
       <SettingsSubtitlesSection {...props.subtitles} />
