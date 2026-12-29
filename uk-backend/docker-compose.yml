@@ -1,0 +1,36 @@
+services:
+  vot-uk:
+    build: .
+    container_name: vot-uk-backend
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - VOT_UK_HOST=0.0.0.0
+      - VOT_UK_PORT=8787
+      - LOW_RAM=1
+    volumes:
+      - ./cache:/app/cache
+    mem_limit: 450m
+    expose:
+      - "8787"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: vot-uk-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - VOT_DOMAIN=${VOT_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - vot-uk
+
+volumes:
+  caddy_data:
+  caddy_config:

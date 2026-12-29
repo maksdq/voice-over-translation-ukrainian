@@ -1,0 +1,4 @@
+{$VOT_DOMAIN} {
+    encode gzip
+    reverse_proxy vot-uk:8787
+}

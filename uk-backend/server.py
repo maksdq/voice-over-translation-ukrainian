@@ -28,6 +28,12 @@ BASE_DIR = Path(__file__).resolve().parent
 CACHE_DIR = BASE_DIR / "cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
+LOW_RAM = os.environ.get("LOW_RAM", "0").strip().lower() in {"1", "true", "yes"}
+FFMPEG_WORKERS = int(os.environ.get("FFMPEG_WORKERS", "2" if LOW_RAM else "6"))
+TTS_CONCURRENCY = int(os.environ.get("TTS_CONCURRENCY", "6" if LOW_RAM else "10"))
+MAX_CONCURRENT_JOBS = int(os.environ.get("MAX_CONCURRENT_JOBS", "1" if LOW_RAM else "3"))
+BUILD_SEMAPHORE = asyncio.Semaphore(MAX_CONCURRENT_JOBS)
+
 
 def _load_dotenv() -> None:
     env_path = BASE_DIR / ".env"
@@ -494,7 +500,7 @@ def align_and_mix_sync(
         gap_ms = 30
 
         # Probe all clip durations in parallel
-        with ThreadPoolExecutor(max_workers=6) as pool:
+        with ThreadPoolExecutor(max_workers=FFMPEG_WORKERS) as pool:
             clip_durs = list(pool.map(probe_duration, clip_paths))
 
         # Compute exact non-overlapping placements & ffmpeg filter chains sequentially (fast CPU math)
@@ -545,7 +551,7 @@ def align_and_mix_sync(
             subprocess.run(cmd, capture_output=True, check=True)
             return (start_ms, adj)
 
-        with ThreadPoolExecutor(max_workers=6) as pool:
+        with ThreadPoolExecutor(max_workers=FFMPEG_WORKERS) as pool:
             adjusted = list(pool.map(_render_clip, jobs))
 
         # Mix all adjusted clips in batches of 40 so long videos never hit ffmpeg limits
@@ -655,82 +661,101 @@ async def build_translation_mp3(
             print(f"[translate] Cache HIT {mp3_name}")
             return mp3_name, 0.0, 0, 0.0, True
 
-        t0 = time.monotonic()
-        suffix = f"{int(max_dur)}s" if max_dur else "full"
-        print(f"[translate] Start {video_id} ({alias}, from={from_lang or 'auto'}, max={suffix})")
+        async with BUILD_SEMAPHORE:
+            return await _build_translation_mp3_unlocked(
+                video_id, alias, max_dur, from_lang, mp3_name, cache_path, transcript_cache_path
+            )
 
-        segments: list[Segment] = []
-        loaded_voices = False
-        if transcript_cache_path.exists():
-            cached_items = json.loads(transcript_cache_path.read_text(encoding="utf-8"))
-            segments = [
-                Segment(
-                    start=float(item["start"]),
-                    end=float(item["end"]),
-                    text=item["text"],
-                    uk_text=item["uk_text"],
-                    voice=item.get("voice") or "ostap",
-                )
-                for item in cached_items
-                if (item.get("uk_text") or "").strip()
-            ]
-            loaded_voices = all("voice" in item for item in cached_items)
-            print(f"[translate] Loaded {len(segments)} cached translated segments")
 
-        need_save_json = False
+async def _build_translation_mp3_unlocked(
+    video_id: str,
+    alias: str,
+    max_dur: float | None,
+    from_lang: str | None,
+    mp3_name: str,
+    cache_path: Path,
+    transcript_cache_path: Path,
+) -> tuple[str, float, int, float, bool]:
+    if cache_path.exists() and cache_path.stat().st_size > 1000:
+        print(f"[translate] Cache HIT {mp3_name}")
+        return mp3_name, 0.0, 0, 0.0, True
+
+    t0 = time.monotonic()
+    suffix = f"{int(max_dur)}s" if max_dur else "full"
+    print(f"[translate] Start {video_id} ({alias}, from={from_lang or 'auto'}, max={suffix})")
+
+    segments: list[Segment] = []
+    loaded_voices = False
+    if transcript_cache_path.exists():
+        cached_items = json.loads(transcript_cache_path.read_text(encoding="utf-8"))
+        segments = [
+            Segment(
+                start=float(item["start"]),
+                end=float(item["end"]),
+                text=item["text"],
+                uk_text=item["uk_text"],
+                voice=item.get("voice") or "ostap",
+            )
+            for item in cached_items
+            if (item.get("uk_text") or "").strip()
+        ]
+        loaded_voices = all("voice" in item for item in cached_items)
+        print(f"[translate] Loaded {len(segments)} cached translated segments")
+
+    need_save_json = False
+    if not segments:
+        segments, src_lang = await asyncio.to_thread(
+            fetch_transcript, video_id, max_dur, from_lang
+        )
         if not segments:
-            segments, src_lang = await asyncio.to_thread(
-                fetch_transcript, video_id, max_dur, from_lang
-            )
-            if not segments:
-                raise FileNotFoundError("Субтитри не знайдено")
+            raise FileNotFoundError("Субтитри не знайдено")
 
-            await asyncio.to_thread(translate_segments_sync, segments, src_lang)
-            need_save_json = True
+        await asyncio.to_thread(translate_segments_sync, segments, src_lang)
+        need_save_json = True
 
-        if alias == "auto" and not loaded_voices:
-            await asyncio.to_thread(detect_segment_voices_sync, video_id, segments, max_dur)
-            need_save_json = True
+    if alias == "auto" and not loaded_voices:
+        await asyncio.to_thread(detect_segment_voices_sync, video_id, segments, max_dur)
+        need_save_json = True
 
-        if need_save_json:
-            transcript_cache_path.write_text(
-                json.dumps(
-                    [
-                        {
-                            "start": round(s.start, 3),
-                            "end": round(s.end, 3),
-                            "text": s.text,
-                            "uk_text": s.uk_text,
-                            "voice": s.voice,
-                        }
-                        for s in segments
-                    ],
-                    ensure_ascii=False,
-                    indent=2,
-                ),
-                encoding="utf-8",
-            )
+    if need_save_json:
+        transcript_cache_path.write_text(
+            json.dumps(
+                [
+                    {
+                        "start": round(s.start, 3),
+                        "end": round(s.end, 3),
+                        "text": s.text,
+                        "uk_text": s.uk_text,
+                        "voice": s.voice,
+                    }
+                    for s in segments
+                ],
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
 
-        sem = asyncio.Semaphore(10)
-        with tempfile.TemporaryDirectory(prefix="vot_uk_clips_") as tmp:
-            tmp_dir = Path(tmp)
-            clip_paths = [tmp_dir / f"seg_{i:04d}.mp3" for i in range(len(segments))]
-            await asyncio.gather(
-                *(
-                    synthesize_clip(
-                        seg.uk_text,
-                        VOICES.get(seg.voice if alias == "auto" else alias, VOICES["ostap"]),
-                        path,
-                        sem,
-                    )
-                    for seg, path in zip(segments, clip_paths)
+    sem = asyncio.Semaphore(TTS_CONCURRENCY)
+    with tempfile.TemporaryDirectory(prefix="vot_uk_clips_") as tmp:
+        tmp_dir = Path(tmp)
+        clip_paths = [tmp_dir / f"seg_{i:04d}.mp3" for i in range(len(segments))]
+        await asyncio.gather(
+            *(
+                synthesize_clip(
+                    seg.uk_text,
+                    VOICES.get(seg.voice if alias == "auto" else alias, VOICES["ostap"]),
+                    path,
+                    sem,
                 )
+                for seg, path in zip(segments, clip_paths)
             )
-            dur = await asyncio.to_thread(align_and_mix_sync, segments, clip_paths, cache_path)
+        )
+        dur = await asyncio.to_thread(align_and_mix_sync, segments, clip_paths, cache_path)
 
-        elapsed = time.monotonic() - t0
-        print(f"[translate] Done {video_id} ({suffix}): {len(segments)} segs, audio={dur:.1f}s in {elapsed:.1f}s")
-        return mp3_name, dur, len(segments), elapsed, False
+    elapsed = time.monotonic() - t0
+    print(f"[translate] Done {video_id} ({suffix}): {len(segments)} segs, audio={dur:.1f}s in {elapsed:.1f}s")
+    return mp3_name, dur, len(segments), elapsed, False
 
 
 def schedule_full_background(video_id: str, alias: str, from_lang: str | None = None) -> None:
