@@ -5,7 +5,7 @@ import {
 import type { VideoData } from "../types/videoHandler";
 import { GM_fetch } from "../utils/gm";
 
-const UK_BACKEND_URL = "http://127.0.0.1:8787";
+const UK_BACKEND_URL = "https://vot-uk.maksde.tech";
 const blobUrlCache = new Map<string, string>();
 const activePollTimers = new Map<string, ReturnType<typeof setInterval>>();
 
