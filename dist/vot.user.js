@@ -7,7 +7,7 @@
 // @name:ru        [VOT] - Закадровый перевод видео
 // @name:zh        [VOT] - 配音翻译
 // @namespace      vot
-// @version        1.12.24
+// @version        1.12.25
 // @author         Toil, SashaXser, MrSoczekXD, mynovelhost, sodapng
 // @description    Fork of voice-over-translation with Ukrainian Edge TTS backend (Ostap / Polina)
 // @description:de Sieh dir Videos in anderen Sprachen mit Voice-over-Übersetzung und Untertiteln in jedem Browser an
@@ -285,7 +285,7 @@
 // @grant          GM.xmlHttpRequest
 // @grant          window.focus
 // ==/UserScript==
-(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"ce9a56da-a4b4-4122-bc6a-aefb60c7d0cf",l:288}}}catch(e){}})();
+(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"d9a4dbda-54ba-46c2-bea1-9bb3055f995c",l:288}}}catch(e){}})();
 
 var vot = (function(exports) {
 	Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
@@ -11597,7 +11597,7 @@ var vot = (function(exports) {
 	}
 	function getRuntimeInfo() {
 		return {
-			version: "1.12.24",
+			version: "1.12.25",
 			environment: "master",
 			env: getEnvironmentInfo$1(),
 			debugIds: readDebugIdRegistry()
@@ -11608,7 +11608,7 @@ var vot = (function(exports) {
 			method: "POST",
 			headers: {
 				"Content-Type": "application/x-sentry-envelope",
-				"X-Sentry-Auth": buildAuthHeader("1.12.24")
+				"X-Sentry-Auth": buildAuthHeader("1.12.25")
 			},
 			body: buildEnvelope(event),
 			forceGmXhr: true,
@@ -12124,7 +12124,7 @@ var vot = (function(exports) {
 		return buildVersion || scriptVersion || "unknown";
 	}
 	function getRuntimeLocaleVersion() {
-		return resolveRuntimeLocaleVersion(String("1.12.24"), String(getGMInfo()?.script?.version || ""));
+		return resolveRuntimeLocaleVersion(String("1.12.25"), String(getGMInfo()?.script?.version || ""));
 	}
 	var LocalizationProvider = class {
 		lang;
@@ -33956,7 +33956,7 @@ var vot = (function(exports) {
 		}
 		return null;
 	}
-	async function requestUkTranslation(videoData, voice = "auto", fromLang, onTracksReady, videoEl) {
+	async function requestUkTranslation(videoData, voice = "auto", fromLang, onTracksReady, videoEl, skipIfUk = false) {
 		const isYt = isYoutubeVideo(videoData) && /^[A-Za-z0-9_-]{11}$/.test(videoData.videoId || "");
 		const videoUrl = videoData.url || window.location.href;
 		const mediaId = videoData.videoId && videoData.videoId !== videoUrl ? videoData.videoId : "";
@@ -33972,9 +33972,18 @@ var vot = (function(exports) {
 				translationId: `uk-${target}-full`
 			};
 		}
+		if (skipIfUk && (fromLang || "").toLowerCase().split("-")[0] === "uk") {
+			console.log("[VOT-UK] Skipping Ukrainian video (dontTranslateLanguages includes uk)");
+			return {
+				status: VideoTranslationStatus.FAILED,
+				translated: false,
+				message: "Переклад вимкнено для українських відео"
+			};
+		}
 		const normalizedFrom = fromLang && fromLang !== "auto" ? `&fromLang=${encodeURIComponent(fromLang)}` : "";
+		const skipParam = skipIfUk ? "&skipIfUk=1" : "";
 		try {
-			const checkData = await (await GM_fetch(`${UK_BACKEND_URL}/translate?videoId=${encodeURIComponent(target)}&voice=${encodeURIComponent(voice)}${normalizedFrom}&checkCache=1`, {
+			const checkData = await (await GM_fetch(`${UK_BACKEND_URL}/translate?videoId=${encodeURIComponent(target)}&voice=${encodeURIComponent(voice)}${normalizedFrom}${skipParam}&checkCache=1`, {
 				method: "GET",
 				timeout: 15e3
 			})).json();
@@ -33990,11 +33999,21 @@ var vot = (function(exports) {
 			}
 		} catch {}
 		const browserCaptions = isYt ? await fetchYoutubeCaptionsInBrowser(videoData, target, fromLang) : await fetchHtml5CaptionsInBrowser(videoEl, videoData, fromLang);
+		const resolvedFromLang = browserCaptions?.lang || fromLang || "auto";
+		if (skipIfUk && resolvedFromLang.toLowerCase().split("-")[0] === "uk") {
+			console.log("[VOT-UK] Skipping Ukrainian video based on captions language");
+			return {
+				status: VideoTranslationStatus.FAILED,
+				translated: false,
+				message: "Переклад вимкнено для українських відео"
+			};
+		}
 		const payload = {
 			videoId: target,
 			videoUrl,
 			voice,
-			fromLang: browserCaptions?.lang || fromLang || "auto",
+			fromLang: resolvedFromLang,
+			skipIfUk,
 			preview: 180,
 			...browserCaptions?.segments?.length ? { segments: browserCaptions.segments } : {}
 		};
@@ -34626,6 +34645,7 @@ var vot = (function(exports) {
 						debug.log("[VOT-UK] failed to swap audio track", err);
 					});
 				};
+				const skipIfUk = Boolean((this.videoHandler.data?.dontTranslateLanguages)?.includes("uk"));
 				const response = await requestUkTranslation(videoData, "auto", requestLang, (tracks) => {
 					if (tracks.ostapUrl) {
 						ostapUrl = tracks.ostapUrl;
@@ -34635,7 +34655,7 @@ var vot = (function(exports) {
 						polinaUrl = tracks.polinaUrl;
 						if (currentGender === "polina") applyIfActive(polinaUrl);
 					}
-				}, this.videoHandler.video);
+				}, this.videoHandler.video, skipIfUk);
 				if (response.translated && response.url && !ostapUrl) ostapUrl = response.url;
 				startGenderSwitcher(this.videoHandler.video, (nextVoice) => {
 					currentGender = nextVoice;
@@ -44239,7 +44259,7 @@ var vot = (function(exports) {
 	function createDefaultUpdaterInfo() {
 		return {
 			checkedAt: 0,
-			remoteVersion: "1.12.24"
+			remoteVersion: "1.12.25"
 		};
 	}
 	var [updaterInfo, setUpdaterInfo] = createStore(createDefaultUpdaterInfo());
@@ -44255,7 +44275,7 @@ var vot = (function(exports) {
 	function canCheckUpdate() {
 		return Date.now() - updaterInfo.checkedAt >= UPDATE_CHECK_INTERVAL;
 	}
-	var getAvailableUpdate = (version) => compareVersions(version, "1.12.24") > 0 ? version : false;
+	var getAvailableUpdate = (version) => compareVersions(version, "1.12.25") > 0 ? version : false;
 	async function checkUpdate() {
 		if (!canCheckUpdate()) return getAvailableUpdate(updaterInfo.remoteVersion);
 		let remoteVersion;
@@ -50196,4 +50216,4 @@ var vot = (function(exports) {
 	exports.bootstrapContentScript = bootstrapContentScript;
 	return exports;
 })({});
-//# debugId=ce9a56da-a4b4-4122-bc6a-aefb60c7d0cf
+//# debugId=d9a4dbda-54ba-46c2-bea1-9bb3055f995c
