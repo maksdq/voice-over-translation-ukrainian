@@ -41,7 +41,7 @@ import { mapVotClientErrorForUi } from "./translationClientError";
 import { notifyTranslationFailureIfNeeded } from "./translationErrors";
 import { TranslationEtaCountdown } from "./translationEtaCountdown";
 import { createTranslationPollState } from "./translationPollScheduler";
-import { isYoutubeVideo, requestUkTranslation } from "./ukBackend";
+import { requestUkTranslation } from "./ukBackend";
 import { startGenderSwitcher } from "./ukGenderSwitcher";
 
 type TranslateVideoImplOptions = {
@@ -831,8 +831,8 @@ export class VOTTranslationHandler {
     useLivelyVoice: boolean;
     livelyDisabled: boolean;
   }> {
-    // route ukrainian youtube translations to the local edge-tts backend with automatic in-browser gender switching
-    if (isYoutubeVideo(videoData) && (responseLang as string) === "uk") {
+    // route ukrainian translations on ALL supported sites to our backend (with Groq Whisper fallback when no subtitles exist)
+    if ((responseLang as string) === "uk") {
       let ostapUrl: string | undefined;
       let polinaUrl: string | undefined;
       let currentGender: "ostap" | "polina" = "ostap";
@@ -865,6 +865,7 @@ export class VOTTranslationHandler {
             if (currentGender === "polina") applyIfActive(polinaUrl);
           }
         },
+        this.videoHandler.video,
       );
       if (response.translated && response.url && !ostapUrl) {
         ostapUrl = response.url;

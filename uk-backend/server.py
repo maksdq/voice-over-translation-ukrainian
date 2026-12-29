@@ -11,6 +11,7 @@ Endpoints:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import os
@@ -80,12 +81,125 @@ class Segment:
 
 def extract_video_id(value: str) -> str:
     raw = (value or "").strip()
+    if not raw:
+        raise ValueError("Empty videoId or URL")
     if re.fullmatch(r"[A-Za-z0-9_-]{11}", raw):
         return raw
     match = re.search(r"(?:v=|/v/|/embed/|youtu\.be/|/shorts/)([A-Za-z0-9_-]{11})", raw)
     if match:
         return match.group(1)
-    raise ValueError(f"Invalid YouTube video ID or URL: {value}")
+    # support any non-YouTube site URL with a deterministic safe cache key
+    digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
+    return f"site_{digest}"
+
+
+_GROQ_KEY_INDEX = 0
+
+
+def get_groq_keys() -> list[str]:
+    keys: list[str] = []
+    multi = os.environ.get("GROQ_API_KEYS", "")
+    for item in multi.split(","):
+        k = item.strip()
+        if k and k not in keys:
+            keys.append(k)
+    single = os.environ.get("GROQ_API_KEY", "").strip()
+    if single and single not in keys:
+        keys.insert(0, single)
+    return keys
+
+
+def transcribe_with_groq_sync(
+    video_url: str,
+    max_dur: float | None = None,
+    preferred_lang: str | None = None,
+) -> tuple[list[Segment], str]:
+    """Download audio via yt-dlp/ffmpeg and transcribe using Groq Whisper (rotates keys on 429)."""
+    global _GROQ_KEY_INDEX
+    import requests
+
+    keys = get_groq_keys()
+    if not keys:
+        raise RuntimeError("GROQ_API_KEY is not configured")
+
+    with tempfile.TemporaryDirectory(prefix="vot_uk_groq_") as tmp:
+        raw_pattern = str(Path(tmp) / "audio.%(ext)s")
+        cmd = [
+            str(BASE_DIR / ".venv" / "bin" / "yt-dlp"),
+            "--no-playlist",
+            "-f",
+            "worstaudio/bestaudio",
+            "-o",
+            raw_pattern,
+        ]
+        if max_dur:
+            cmd += ["--download-sections", f"*0-{int(max_dur) + 5}"]
+        cmd.append(video_url)
+        subprocess.run(cmd, capture_output=True, timeout=90, check=True)
+
+        downloaded = [p for p in Path(tmp).iterdir() if p.is_file() and p.stat().st_size > 1000]
+        if not downloaded:
+            raise RuntimeError("yt-dlp did not download any audio")
+
+        # compress to lightweight 16kHz mono 32kbps mp3 (10 min ~= 2.4 MB, well under Groq's 25 MB limit)
+        mp3_path = Path(tmp) / "groq_in.mp3"
+        ff_cmd = ["ffmpeg", "-y", "-i", str(downloaded[0])]
+        if max_dur:
+            ff_cmd += ["-t", str(int(max_dur) + 5)]
+        ff_cmd += ["-ar", "16000", "-ac", "1", "-b:a", "32k", str(mp3_path)]
+        subprocess.run(ff_cmd, capture_output=True, timeout=60, check=True)
+
+        audio_bytes = mp3_path.read_bytes()
+        data: dict[str, object] = {
+            "model": "whisper-large-v3-turbo",
+            "response_format": "verbose_json",
+        }
+        if preferred_lang and preferred_lang.lower() not in {"auto", ""}:
+            data["language"] = preferred_lang.lower().split("-")[0]
+
+        last_err = ""
+        for offset in range(len(keys)):
+            idx = (_GROQ_KEY_INDEX + offset) % len(keys)
+            api_key = keys[idx]
+            try:
+                r = requests.post(
+                    "https://api.groq.com/openai/v1/audio/transcriptions",
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    files={"file": ("audio.mp3", audio_bytes, "audio/mpeg")},
+                    data=data,
+                    timeout=90,
+                )
+                if r.status_code in {401, 429}:
+                    last_err = f"Groq HTTP {r.status_code}"
+                    continue
+                if r.status_code != 200:
+                    last_err = f"Groq HTTP {r.status_code}: {r.text[:160]}"
+                    continue
+
+                _GROQ_KEY_INDEX = (idx + 1) % len(keys)
+                payload = r.json()
+                detected_lang = str(payload.get("language") or preferred_lang or "en").lower()[:2]
+                raw_segs = payload.get("segments") or []
+                segs: list[Segment] = []
+                for item in raw_segs:
+                    text = clean_caption_text(str(item.get("text") or ""))
+                    if not text:
+                        continue
+                    start = float(item.get("start") or 0.0)
+                    end = float(item.get("end") or (start + 2.0))
+                    if max_dur and start >= max_dur:
+                        break
+                    if max_dur:
+                        end = min(end, max_dur)
+                    segs.append(Segment(start=start, end=max(start + 0.2, end), text=text))
+
+                merged = merge_into_sentences(segs)
+                print(f"[groq] Transcribed {len(merged)} segments (lang={detected_lang})")
+                return merged, detected_lang
+            except Exception as exc:
+                last_err = str(exc)
+
+        raise RuntimeError(f"All Groq keys failed: {last_err}")
 
 
 STAGE_DIRECTION_RE = re.compile(
@@ -655,6 +769,7 @@ async def build_translation_mp3(
     alias: str,
     max_dur: float | None,
     from_lang: str | None = None,
+    video_url: str | None = None,
 ) -> tuple[str, float, int, float, bool]:
     """Build (or reuse cached) aligned Ukrainian MP3. Returns (mp3_name, duration, segments, elapsed, was_cached)."""
     mp3_name, cache_path, transcript_cache_path = cache_names(video_id, alias, max_dur)
@@ -667,7 +782,7 @@ async def build_translation_mp3(
         sem = PREVIEW_SEMAPHORE if max_dur else BUILD_SEMAPHORE
         async with sem:
             return await _build_translation_mp3_unlocked(
-                video_id, alias, max_dur, from_lang, mp3_name, cache_path, transcript_cache_path
+                video_id, alias, max_dur, from_lang, mp3_name, cache_path, transcript_cache_path, video_url
             )
 
 
@@ -713,6 +828,7 @@ async def _build_translation_mp3_unlocked(
     mp3_name: str,
     cache_path: Path,
     transcript_cache_path: Path,
+    video_url: str | None = None,
 ) -> tuple[str, float, int, float, bool]:
     if cache_path.exists() and cache_path.stat().st_size > 1000:
         print(f"[translate] Cache HIT {mp3_name}")
@@ -746,10 +862,24 @@ async def _build_translation_mp3_unlocked(
         if loaded_raw and loaded_raw[0]:
             segments, src_lang = loaded_raw
             print(f"[translate] Using {len(segments)} client-provided segments ({src_lang})")
-        else:
+        elif video_id.startswith("site_") and video_url and get_groq_keys():
             segments, src_lang = await asyncio.to_thread(
-                fetch_transcript, video_id, max_dur, from_lang
+                transcribe_with_groq_sync, video_url, max_dur, from_lang
             )
+        else:
+            try:
+                segments, src_lang = await asyncio.to_thread(
+                    fetch_transcript, video_id, max_dur, from_lang
+                )
+            except Exception as yt_err:
+                if get_groq_keys() and (video_url or not video_id.startswith("site_")):
+                    target_url = video_url or f"https://www.youtube.com/watch?v={video_id}"
+                    print(f"[translate] Transcript fetch failed, trying Groq Whisper fallback for {video_id}")
+                    segments, src_lang = await asyncio.to_thread(
+                        transcribe_with_groq_sync, target_url, max_dur, from_lang
+                    )
+                else:
+                    raise yt_err
         if not segments:
             raise FileNotFoundError("Субтитри не знайдено")
 
@@ -801,7 +931,12 @@ async def _build_translation_mp3_unlocked(
     return mp3_name, dur, len(segments), elapsed, False
 
 
-def schedule_full_background(video_id: str, alias: str, from_lang: str | None = None) -> None:
+def schedule_full_background(
+    video_id: str,
+    alias: str,
+    from_lang: str | None = None,
+    video_url: str | None = None,
+) -> None:
     full_name, full_path, _ = cache_names(video_id, alias, None)
     polina_name, polina_path, _ = cache_names(video_id, "polina", None)
     need_primary = not (full_path.exists() and full_path.stat().st_size > 1000)
@@ -819,12 +954,12 @@ def schedule_full_background(video_id: str, alias: str, from_lang: str | None = 
         try:
             if need_primary:
                 _name, dur, _cnt, _el, _cached = await build_translation_mp3(
-                    video_id, alias, None, from_lang
+                    video_id, alias, None, from_lang, video_url
                 )
             if need_polina:
                 # reuses the exact same cached DeepL JSON (0 extra DeepL cost!)
                 _pname, pdur, _pcnt, _pel, _pcached = await build_translation_mp3(
-                    video_id, "polina", None, from_lang
+                    video_id, "polina", None, from_lang, video_url
                 )
                 dur = dur or pdur
             return dur
@@ -914,6 +1049,8 @@ async def handle_translate(request: web.Request) -> web.Response:
             )
 
     raw_id = str(body.get("videoId") or request.query.get("videoId") or request.query.get("url") or "")
+    video_url_val = str(body.get("videoUrl") or request.query.get("url") or "").strip()
+    video_url = video_url_val if video_url_val.startswith("http") else None
     alias = str(body.get("voice") or request.query.get("voice") or "auto").lower().strip()
     if alias not in VALID_VOICE_MODES:
         alias = "auto"
@@ -978,13 +1115,13 @@ async def handle_translate(request: web.Request) -> web.Response:
     try:
         target_dur = preview_dur if preview_dur else max_dur
         mp3_name, dur, seg_count, elapsed, was_cached = await build_translation_mp3(
-            video_id, alias, target_dur, from_lang
+            video_id, alias, target_dur, from_lang, video_url
         )
         full_ready = target_dur is None
 
         # Kick off full background generation while the user starts watching the preview!
         if preview_dur and not full_ready:
-            schedule_full_background(video_id, alias, from_lang)
+            schedule_full_background(video_id, alias, from_lang, video_url)
 
         return web.json_response(
             {
