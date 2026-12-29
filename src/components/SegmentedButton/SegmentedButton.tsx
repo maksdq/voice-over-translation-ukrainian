@@ -178,8 +178,8 @@ export function SegmentedButton(props: SegmentedButtonProps): JSX.Element {
   const needHideTooltip = () =>
     finalProps.isTransparent || finalProps.isDragging;
   const isColumnDirection = () => finalProps.direction === "column";
-  const allowsVoicePopover = () =>
-    !isColumnDirection() || finalProps.status !== "error";
+  // hide Standard/Live voices popover (Live voices are Russian-only on Yandex)
+  const allowsVoicePopover = () => false;
   const shouldUseTouchVoiceInteraction = (event: PointerEvent) =>
     event.pointerType === "touch" || isTouchFirstInput();
   const shouldUseHoverVoiceInteraction = (event: PointerEvent) =>
