@@ -7,7 +7,7 @@
 // @name:ru        [VOT] - Закадровый перевод видео
 // @name:zh        [VOT] - 配音翻译
 // @namespace      vot
-// @version        1.12.21
+// @version        1.12.22
 // @author         Toil, SashaXser, MrSoczekXD, mynovelhost, sodapng
 // @description    Fork of voice-over-translation with Ukrainian Edge TTS backend (Ostap / Polina)
 // @description:de Sieh dir Videos in anderen Sprachen mit Voice-over-Übersetzung und Untertiteln in jedem Browser an
@@ -285,7 +285,7 @@
 // @grant          GM.xmlHttpRequest
 // @grant          window.focus
 // ==/UserScript==
-(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"ea332b94-a3b2-4fc2-a550-a4af1ea999bd",l:288}}}catch(e){}})();
+(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"4735daed-b4a1-4050-bc8d-9f5a7cd9dcd9",l:288}}}catch(e){}})();
 
 var vot = (function(exports) {
 	Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
@@ -11597,7 +11597,7 @@ var vot = (function(exports) {
 	}
 	function getRuntimeInfo() {
 		return {
-			version: "1.12.21",
+			version: "1.12.22",
 			environment: "master",
 			env: getEnvironmentInfo$1(),
 			debugIds: readDebugIdRegistry()
@@ -11608,7 +11608,7 @@ var vot = (function(exports) {
 			method: "POST",
 			headers: {
 				"Content-Type": "application/x-sentry-envelope",
-				"X-Sentry-Auth": buildAuthHeader("1.12.21")
+				"X-Sentry-Auth": buildAuthHeader("1.12.22")
 			},
 			body: buildEnvelope(event),
 			forceGmXhr: true,
@@ -12124,7 +12124,7 @@ var vot = (function(exports) {
 		return buildVersion || scriptVersion || "unknown";
 	}
 	function getRuntimeLocaleVersion() {
-		return resolveRuntimeLocaleVersion(String("1.12.21"), String(getGMInfo()?.script?.version || ""));
+		return resolveRuntimeLocaleVersion(String("1.12.22"), String(getGMInfo()?.script?.version || ""));
 	}
 	var LocalizationProvider = class {
 		lang;
@@ -34003,18 +34003,31 @@ var vot = (function(exports) {
 			fromLang: payload.fromLang,
 			clientSegments: browserCaptions?.segments?.length ?? 0
 		});
-		const data = await (await GM_fetch(`${UK_BACKEND_URL}/translate`, {
+		const rawText = (await (await GM_fetch(`${UK_BACKEND_URL}/translate`, {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify(payload),
 			timeout: 12e4
-		})).json();
+		})).text()).trim();
+		let data = {};
+		if (rawText) try {
+			data = JSON.parse(rawText);
+		} catch {
+			data = {
+				translated: false,
+				message: "Не вдалося обробити відповідь сервера"
+			};
+		}
+		else data = {
+			translated: false,
+			message: "У відео не знайдено мовлення"
+		};
 		if (!data?.translated || !data.url) {
 			console.warn("[VOT-UK] backend returned failure:", data);
 			return {
 				status: VideoTranslationStatus.FAILED,
 				translated: false,
-				message: data?.message || "Ukrainian backend failed"
+				message: data?.message || "У відео не знайдено мовлення"
 			};
 		}
 		const blobUrl = await fetchAudioBlobUrl(data.url);
@@ -44224,7 +44237,7 @@ var vot = (function(exports) {
 	function createDefaultUpdaterInfo() {
 		return {
 			checkedAt: 0,
-			remoteVersion: "1.12.21"
+			remoteVersion: "1.12.22"
 		};
 	}
 	var [updaterInfo, setUpdaterInfo] = createStore(createDefaultUpdaterInfo());
@@ -44240,7 +44253,7 @@ var vot = (function(exports) {
 	function canCheckUpdate() {
 		return Date.now() - updaterInfo.checkedAt >= UPDATE_CHECK_INTERVAL;
 	}
-	var getAvailableUpdate = (version) => compareVersions(version, "1.12.21") > 0 ? version : false;
+	var getAvailableUpdate = (version) => compareVersions(version, "1.12.22") > 0 ? version : false;
 	async function checkUpdate() {
 		if (!canCheckUpdate()) return getAvailableUpdate(updaterInfo.remoteVersion);
 		let remoteVersion;
@@ -50181,4 +50194,4 @@ var vot = (function(exports) {
 	exports.bootstrapContentScript = bootstrapContentScript;
 	return exports;
 })({});
-//# debugId=ea332b94-a3b2-4fc2-a550-a4af1ea999bd
+//# debugId=4735daed-b4a1-4050-bc8d-9f5a7cd9dcd9

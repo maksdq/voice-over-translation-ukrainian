@@ -907,7 +907,7 @@ async def _build_translation_mp3_unlocked(
                 else:
                     raise yt_err
         if not segments:
-            raise FileNotFoundError("Субтитри не знайдено")
+            raise FileNotFoundError("У відео не знайдено мовлення")
 
         await asyncio.to_thread(translate_segments_sync, segments, src_lang)
         need_save_json = True
@@ -1165,8 +1165,8 @@ async def handle_translate(request: web.Request) -> web.Response:
         )
     except FileNotFoundError as exc:
         return web.json_response(
-            {"translated": False, "status": 0, "message": str(exc)},
-            status=404,
+            {"translated": False, "status": 0, "message": str(exc) or "У відео не знайдено мовлення"},
+            status=200,
             headers=CORS_HEADERS,
         )
     except Exception as exc:

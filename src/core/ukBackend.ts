@@ -451,20 +451,30 @@ export async function requestUkTranslation(
     body: JSON.stringify(payload),
     timeout: 120000,
   });
-  const data = (await res.json()) as {
+  const rawText = (await res.text()).trim();
+  let data: {
     translated?: boolean;
     url?: string;
     translationId?: string;
     fullReady?: boolean;
     message?: string;
-  };
+  } = {};
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      data = { translated: false, message: "Не вдалося обробити відповідь сервера" };
+    }
+  } else {
+    data = { translated: false, message: "У відео не знайдено мовлення" };
+  }
 
   if (!data?.translated || !data.url) {
     console.warn("[VOT-UK] backend returned failure:", data);
     return {
       status: VideoTranslationStatus.FAILED,
       translated: false,
-      message: data?.message || "Ukrainian backend failed",
+      message: data?.message || "У відео не знайдено мовлення",
     };
   }
 
