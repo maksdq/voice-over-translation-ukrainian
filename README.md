@@ -41,7 +41,7 @@
 [Збірка](#як-зібрати-скрипт) ·
 [Підтримувані сайти][vot-supported-sites]
 
-  <img src="./img/promo/vot-promo-uk.gif" alt="vot-uk promotion banner"/>
+  <img src="./img/promo/vot-banner-uk.jpg" alt="VOT-UK — Закадровий переклад українською"/>
 </div>
 
 ---
