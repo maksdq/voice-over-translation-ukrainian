@@ -180,11 +180,37 @@ def transcribe_with_groq_sync(
                 payload = r.json()
                 detected_lang = str(payload.get("language") or preferred_lang or "en").lower()[:2]
                 raw_segs = payload.get("segments") or []
+                hallucination_re = re.compile(
+                    r"^(?:"
+                    r"thanks?(?:\s+you)?\s+for\s+watching[.!]*|"
+                    r"please\s+(?:like\s+and\s+)?subscribe[.!]*|"
+                    r"subtitles?\s+by\b.*|"
+                    r"transcribed\s+by\b.*|"
+                    r"дякую\s+за\s+перегляд[.!]*|"
+                    r"підписуйтесь\s+на\s+канал[.!]*|"
+                    r"субтитр[иы]\s+(?:сделал|підготував|створив|by)\b.*|"
+                    r"продолжение\s+следует[.!]*|"
+                    r"редактор\s+субтитров\b.*|"
+                    r"спасибо\s+за\s+просмотр[.!]*"
+                    r")$",
+                    re.IGNORECASE,
+                )
                 segs: list[Segment] = []
+                prev_norm = ""
                 for item in raw_segs:
-                    text = clean_caption_text(str(item.get("text") or ""))
-                    if not text:
+                    no_speech = float(item.get("no_speech_prob") or 0.0)
+                    avg_logprob = float(item.get("avg_logprob") or 0.0)
+                    if no_speech > 0.55 or avg_logprob < -1.0:
                         continue
+                    text = clean_caption_text(str(item.get("text") or ""))
+                    if not text or len(text) < 2:
+                        continue
+                    if hallucination_re.match(text):
+                        continue
+                    norm = re.sub(r"\W+", "", text.lower())
+                    if norm and norm == prev_norm:
+                        continue
+                    prev_norm = norm
                     start = float(item.get("start") or 0.0)
                     end = float(item.get("end") or (start + 2.0))
                     if max_dur and start >= max_dur:
