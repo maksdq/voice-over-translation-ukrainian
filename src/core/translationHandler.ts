@@ -853,6 +853,13 @@ export class VOTTranslationHandler {
         });
       };
 
+      const skipIfUk = Boolean(
+        (
+          this.videoHandler.data?.dontTranslateLanguages as
+            | readonly string[]
+            | undefined
+        )?.includes("uk"),
+      );
       const response = await requestUkTranslation(
         videoData,
         "auto",
@@ -868,6 +875,7 @@ export class VOTTranslationHandler {
           }
         },
         this.videoHandler.video,
+        skipIfUk,
       );
       if (response.translated && response.url && !ostapUrl) {
         ostapUrl = response.url;
