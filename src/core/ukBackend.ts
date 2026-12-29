@@ -381,6 +381,7 @@ export async function requestUkTranslation(
   fromLang?: string,
   onTracksReady?: (tracks: { ostapUrl?: string; polinaUrl?: string }) => void,
   videoEl?: HTMLVideoElement,
+  skipIfUk = false,
 ): Promise<VideoTranslationResponse> {
   const isYt = isYoutubeVideo(videoData) && /^[A-Za-z0-9_-]{11}$/.test(videoData.videoId || "");
   const videoUrl = videoData.url || window.location.href;
@@ -406,12 +407,23 @@ export async function requestUkTranslation(
     };
   }
 
+  // If user disabled translating Ukrainian videos and language is already known to be uk, skip immediately
+  if (skipIfUk && (fromLang || "").toLowerCase().split("-")[0] === "uk") {
+    console.log("[VOT-UK] Skipping Ukrainian video (dontTranslateLanguages includes uk)");
+    return {
+      status: VideoTranslationStatus.FAILED,
+      translated: false,
+      message: "Переклад вимкнено для українських відео",
+    };
+  }
+
   // check server cache first so popular videos skip browser subtitle fetch completely
   const normalizedFrom =
     fromLang && fromLang !== "auto" ? `&fromLang=${encodeURIComponent(fromLang)}` : "";
+  const skipParam = skipIfUk ? "&skipIfUk=1" : "";
   try {
     const checkRes = await GM_fetch(
-      `${UK_BACKEND_URL}/translate?videoId=${encodeURIComponent(target)}&voice=${encodeURIComponent(voice)}${normalizedFrom}&checkCache=1`,
+      `${UK_BACKEND_URL}/translate?videoId=${encodeURIComponent(target)}&voice=${encodeURIComponent(voice)}${normalizedFrom}${skipParam}&checkCache=1`,
       { method: "GET", timeout: 15000 },
     );
     const checkData = (await checkRes.json()) as {
@@ -438,11 +450,22 @@ export async function requestUkTranslation(
     ? await fetchYoutubeCaptionsInBrowser(videoData, target, fromLang)
     : await fetchHtml5CaptionsInBrowser(videoEl, videoData, fromLang);
 
+  const resolvedFromLang = browserCaptions?.lang || fromLang || "auto";
+  if (skipIfUk && resolvedFromLang.toLowerCase().split("-")[0] === "uk") {
+    console.log("[VOT-UK] Skipping Ukrainian video based on captions language");
+    return {
+      status: VideoTranslationStatus.FAILED,
+      translated: false,
+      message: "Переклад вимкнено для українських відео",
+    };
+  }
+
   const payload = {
     videoId: target,
     videoUrl,
     voice,
-    fromLang: browserCaptions?.lang || fromLang || "auto",
+    fromLang: resolvedFromLang,
+    skipIfUk,
     // 3-minute preview gives enough playback buffer for the background full build to finish before reaching the end
     preview: 180,
     ...(browserCaptions?.segments?.length ? { segments: browserCaptions.segments } : {}),
