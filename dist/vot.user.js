@@ -7,7 +7,7 @@
 // @name:ru        [VOT] - Закадровый перевод видео
 // @name:zh        [VOT] - 配音翻译
 // @namespace      vot
-// @version        1.12.12
+// @version        1.12.13
 // @author         Toil, SashaXser, MrSoczekXD, mynovelhost, sodapng
 // @description    Fork of voice-over-translation with Ukrainian Edge TTS backend (Ostap / Polina)
 // @description:de Sieh dir Videos in anderen Sprachen mit Voice-over-Übersetzung und Untertiteln in jedem Browser an
@@ -284,7 +284,7 @@
 // @grant          GM.xmlHttpRequest
 // @grant          window.focus
 // ==/UserScript==
-(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"5d9def30-a1e5-4f38-a5b8-4a4eb0f59c6e",l:287}}}catch(e){}})();
+(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"94b676df-b624-4b1b-b8db-1e2a08932032",l:287}}}catch(e){}})();
 
 var vot = (function(exports) {
 	Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
@@ -11596,7 +11596,7 @@ var vot = (function(exports) {
 	}
 	function getRuntimeInfo() {
 		return {
-			version: "1.12.12",
+			version: "1.12.13",
 			environment: "master",
 			env: getEnvironmentInfo$1(),
 			debugIds: readDebugIdRegistry()
@@ -11607,7 +11607,7 @@ var vot = (function(exports) {
 			method: "POST",
 			headers: {
 				"Content-Type": "application/x-sentry-envelope",
-				"X-Sentry-Auth": buildAuthHeader("1.12.12")
+				"X-Sentry-Auth": buildAuthHeader("1.12.13")
 			},
 			body: buildEnvelope(event),
 			forceGmXhr: true,
@@ -12123,7 +12123,7 @@ var vot = (function(exports) {
 		return buildVersion || scriptVersion || "unknown";
 	}
 	function getRuntimeLocaleVersion() {
-		return resolveRuntimeLocaleVersion(String("1.12.12"), String(getGMInfo()?.script?.version || ""));
+		return resolveRuntimeLocaleVersion(String("1.12.13"), String(getGMInfo()?.script?.version || ""));
 	}
 	var LocalizationProvider = class {
 		lang;
@@ -33753,7 +33753,7 @@ var vot = (function(exports) {
 		}, 8e3);
 		activePollTimers.set(key, timer);
 	}
-	async function requestUkTranslation(videoData, voice = "auto", onFullReady) {
+	async function requestUkTranslation(videoData, voice = "auto", fromLang, onFullReady) {
 		const target = videoData.videoId || videoData.url;
 		const baseKey = `${target}:${voice}`;
 		const fullCached = blobUrlCache.get(`${baseKey}:full`);
@@ -33766,7 +33766,8 @@ var vot = (function(exports) {
 				translationId: `uk-${target}-full`
 			};
 		}
-		const endpoint = `${UK_BACKEND_URL}/translate?videoId=${encodeURIComponent(target)}&voice=${encodeURIComponent(voice)}&preview=120`;
+		const normalizedFrom = fromLang && fromLang !== "auto" ? `&fromLang=${encodeURIComponent(fromLang)}` : "";
+		const endpoint = `${UK_BACKEND_URL}/translate?videoId=${encodeURIComponent(target)}&voice=${encodeURIComponent(voice)}` + normalizedFrom + `&preview=120`;
 		console.log("[VOT-UK] requesting translation (fast preview):", endpoint);
 		const data = await (await GM_fetch(endpoint, {
 			method: "GET",
@@ -34235,7 +34236,7 @@ var vot = (function(exports) {
 		}
 		async requestTranslationWithLivelyFallback({ videoData, requestLang, responseLang, translationHelp, shouldSendFailedAudio, livelyDisabled, livelyVoiceAllowed }) {
 			if (isYoutubeVideo(videoData) && responseLang === "uk") return {
-				response: await requestUkTranslation(videoData, "auto", (fullBlobUrl) => {
+				response: await requestUkTranslation(videoData, "auto", requestLang, (fullBlobUrl) => {
 					if (this.videoHandler.videoData?.videoId === videoData.videoId && this.videoHandler.translateToLang === "uk" && this.videoHandler.hasActiveSource()) this.videoHandler.updateTranslation(fullBlobUrl).catch((err) => {
 						debug.log("[VOT-UK] failed to swap full audio", err);
 					});
@@ -43835,7 +43836,7 @@ var vot = (function(exports) {
 	function createDefaultUpdaterInfo() {
 		return {
 			checkedAt: 0,
-			remoteVersion: "1.12.12"
+			remoteVersion: "1.12.13"
 		};
 	}
 	var [updaterInfo, setUpdaterInfo] = createStore(createDefaultUpdaterInfo());
@@ -43851,7 +43852,7 @@ var vot = (function(exports) {
 	function canCheckUpdate() {
 		return Date.now() - updaterInfo.checkedAt >= UPDATE_CHECK_INTERVAL;
 	}
-	var getAvailableUpdate = (version) => compareVersions(version, "1.12.12") > 0 ? version : false;
+	var getAvailableUpdate = (version) => compareVersions(version, "1.12.13") > 0 ? version : false;
 	async function checkUpdate() {
 		if (!canCheckUpdate()) return getAvailableUpdate(updaterInfo.remoteVersion);
 		let remoteVersion;
@@ -45041,7 +45042,7 @@ var vot = (function(exports) {
 			isAudioContextSupported: false,
 			isCanDetectMusic: false
 		}, props);
-		const dontTranslateLanguagesOptions = genSelectOptionsByLangs(availableLangs);
+		const dontTranslateLanguagesOptions = genSelectOptionsByLangs(["uk", ...availableLangs]);
 		const translationTextServiceOptions = TRANSLATE_TEXT_SERVICES.map((service) => ({
 			label: t$1(`services.${service}`),
 			value: service
@@ -49792,4 +49793,4 @@ var vot = (function(exports) {
 	exports.bootstrapContentScript = bootstrapContentScript;
 	return exports;
 })({});
-//# debugId=5d9def30-a1e5-4f38-a5b8-4a4eb0f59c6e
+//# debugId=94b676df-b624-4b1b-b8db-1e2a08932032

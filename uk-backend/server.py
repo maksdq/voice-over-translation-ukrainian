@@ -111,13 +111,23 @@ def clean_caption_text(text: str) -> str:
     return cleaned
 
 
-def fetch_transcript(video_id: str, max_duration: float | None = None) -> tuple[list[Segment], str]:
+def fetch_transcript(
+    video_id: str,
+    max_duration: float | None = None,
+    preferred_lang: str | None = None,
+) -> tuple[list[Segment], str]:
     from youtube_transcript_api import YouTubeTranscriptApi
 
     api = YouTubeTranscriptApi()
     lang_code = "en"
+    base_langs = ["en", "ru", "uk", "de", "fr", "es", "pl"]
+    if preferred_lang and preferred_lang.lower() not in {"auto", ""}:
+        pref = preferred_lang.lower().split("-")[0]
+        langs = [pref, *[l for l in base_langs if l != pref]]
+    else:
+        langs = base_langs
     try:
-        transcript = api.fetch(video_id, languages=["en", "uk", "ru", "de", "fr", "es", "pl"])
+        transcript = api.fetch(video_id, languages=langs)
         raw_items = list(transcript)
         lang_code = getattr(transcript, "language_code", "en") or "en"
     except Exception:
@@ -631,7 +641,12 @@ def cache_names(video_id: str, alias: str, max_dur: float | None) -> tuple[str, 
     return mp3_name, CACHE_DIR / mp3_name, CACHE_DIR / f"{video_id}_{suffix}.json"
 
 
-async def build_translation_mp3(video_id: str, alias: str, max_dur: float | None) -> tuple[str, float, int, float, bool]:
+async def build_translation_mp3(
+    video_id: str,
+    alias: str,
+    max_dur: float | None,
+    from_lang: str | None = None,
+) -> tuple[str, float, int, float, bool]:
     """Build (or reuse cached) aligned Ukrainian MP3. Returns (mp3_name, duration, segments, elapsed, was_cached)."""
     mp3_name, cache_path, transcript_cache_path = cache_names(video_id, alias, max_dur)
     lock = IN_FLIGHT.setdefault(mp3_name, asyncio.Lock())
@@ -642,7 +657,7 @@ async def build_translation_mp3(video_id: str, alias: str, max_dur: float | None
 
         t0 = time.monotonic()
         suffix = f"{int(max_dur)}s" if max_dur else "full"
-        print(f"[translate] Start {video_id} ({alias}, max={suffix})")
+        print(f"[translate] Start {video_id} ({alias}, from={from_lang or 'auto'}, max={suffix})")
 
         segments: list[Segment] = []
         loaded_voices = False
@@ -664,7 +679,9 @@ async def build_translation_mp3(video_id: str, alias: str, max_dur: float | None
 
         need_save_json = False
         if not segments:
-            segments, src_lang = await asyncio.to_thread(fetch_transcript, video_id, max_dur)
+            segments, src_lang = await asyncio.to_thread(
+                fetch_transcript, video_id, max_dur, from_lang
+            )
             if not segments:
                 raise FileNotFoundError("Субтитри не знайдено")
 
@@ -716,7 +733,7 @@ async def build_translation_mp3(video_id: str, alias: str, max_dur: float | None
         return mp3_name, dur, len(segments), elapsed, False
 
 
-def schedule_full_background(video_id: str, alias: str) -> None:
+def schedule_full_background(video_id: str, alias: str, from_lang: str | None = None) -> None:
     full_name, full_path, _ = cache_names(video_id, alias, None)
     if full_path.exists() and full_path.stat().st_size > 1000:
         return
@@ -726,7 +743,9 @@ def schedule_full_background(video_id: str, alias: str) -> None:
 
     async def _runner() -> float:
         try:
-            _name, dur, _cnt, _el, _cached = await build_translation_mp3(video_id, alias, None)
+            _name, dur, _cnt, _el, _cached = await build_translation_mp3(
+                video_id, alias, None, from_lang
+            )
             return dur
         except Exception as exc:
             print(f"[background] Full build failed for {full_name}: {exc}")
@@ -797,6 +816,7 @@ async def handle_translate(request: web.Request) -> web.Response:
     alias = (request.query.get("voice") or "auto").lower().strip()
     if alias not in VALID_VOICE_MODES:
         alias = "auto"
+    from_lang = (request.query.get("fromLang") or "").strip().lower() or None
 
     preview_raw = request.query.get("preview") or "0"
     max_raw = request.query.get("max") or "0"
@@ -840,12 +860,14 @@ async def handle_translate(request: web.Request) -> web.Response:
 
     try:
         target_dur = preview_dur if preview_dur else max_dur
-        mp3_name, dur, seg_count, elapsed, was_cached = await build_translation_mp3(video_id, alias, target_dur)
+        mp3_name, dur, seg_count, elapsed, was_cached = await build_translation_mp3(
+            video_id, alias, target_dur, from_lang
+        )
         full_ready = target_dur is None
 
         # Kick off full background generation while the user starts watching the preview!
         if preview_dur and not full_ready:
-            schedule_full_background(video_id, alias)
+            schedule_full_background(video_id, alias, from_lang)
 
         return web.json_response(
             {

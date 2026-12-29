@@ -70,7 +70,10 @@ export function SettingsTranslationSection(
     props,
   );
 
-  const dontTranslateLanguagesOptions = genSelectOptionsByLangs(availableLangs);
+  const dontTranslateLanguagesOptions = genSelectOptionsByLangs([
+    "uk" as (typeof availableLangs)[number],
+    ...availableLangs,
+  ]);
   const translationTextServiceOptions =
     TRANSLATE_TEXT_SERVICES.map<SelectOption>((service) => ({
       label: t(`services.${service}`),

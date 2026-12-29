@@ -74,6 +74,7 @@ function pollFullAudioInBackground(
 export async function requestUkTranslation(
   videoData: VideoData,
   voice: UkVoiceMode = "auto",
+  fromLang?: string,
   onFullReady?: (fullBlobUrl: string) => void,
 ): Promise<VideoTranslationResponse> {
   const target = videoData.videoId || videoData.url;
@@ -89,10 +90,13 @@ export async function requestUkTranslation(
     };
   }
 
+  const normalizedFrom =
+    fromLang && fromLang !== "auto" ? `&fromLang=${encodeURIComponent(fromLang)}` : "";
   const endpoint =
     `${UK_BACKEND_URL}/translate` +
     `?videoId=${encodeURIComponent(target)}` +
     `&voice=${encodeURIComponent(voice)}` +
+    normalizedFrom +
     `&preview=120`;
 
   console.log("[VOT-UK] requesting translation (fast preview):", endpoint);

@@ -835,6 +835,7 @@ export class VOTTranslationHandler {
       const response = await requestUkTranslation(
         videoData,
         "auto",
+        requestLang,
         (fullBlobUrl) => {
           if (
             this.videoHandler.videoData?.videoId === videoData.videoId &&
