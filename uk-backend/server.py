@@ -1145,8 +1145,14 @@ async def handle_translate(request: web.Request) -> web.Response:
         )
     except Exception as exc:
         print(f"[translate] Failed {video_id}: {exc}")
+        err_text = str(exc)
+        if "yt-dlp" in err_text or "blocking requests from your IP" in err_text:
+            err_text = (
+                "Не вдалося отримати субтитри/аудіо на сервері (YouTube блокує IP Oracle). "
+                "Онови скрипт до останньої версії та переконайся, що у відео є субтитри (CC)."
+            )
         return web.json_response(
-            {"translated": False, "status": 0, "message": str(exc)},
+            {"translated": False, "status": 0, "message": err_text},
             status=500,
             headers=CORS_HEADERS,
         )

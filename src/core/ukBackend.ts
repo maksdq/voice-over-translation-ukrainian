@@ -165,7 +165,7 @@ async function fetchYoutubeCaptionsInBrowser(
       const wasOff = ccBtn && ccBtn.getAttribute("aria-pressed") === "false";
       if (wasOff) {
         ccBtn.click();
-        for (let i = 0; i < 6; i++) {
+        for (let i = 0; i < 12; i++) {
           await new Promise((r) => setTimeout(r, 250));
           liveTimedText = getLiveTimedTextUrls();
           if (liveTimedText.length > 0) break;
