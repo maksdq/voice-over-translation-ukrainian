@@ -443,7 +443,8 @@ export async function requestUkTranslation(
     videoUrl,
     voice,
     fromLang: browserCaptions?.lang || fromLang || "auto",
-    preview: 120,
+    // 3-minute preview gives enough playback buffer for the background full build to finish before reaching the end
+    preview: 180,
     ...(browserCaptions?.segments?.length ? { segments: browserCaptions.segments } : {}),
   };
 

@@ -1145,8 +1145,23 @@ async def handle_translate(request: web.Request) -> web.Response:
         )
         full_ready = target_dur is None
 
+        # short-video fast path: if the raw transcript ends within the preview window, promote straight to full
+        if preview_dur and not full_ready:
+            raw_full = load_raw_client_segments(video_id, None)
+            if raw_full and raw_full[0] and raw_full[0][-1].end <= preview_dur + 5.0:
+                src_mp3 = CACHE_DIR / mp3_name
+                if src_mp3.exists() and not full_path.exists():
+                    import shutil
+
+                    shutil.copy2(src_mp3, full_path)
+                    mp3_name = full_name
+                    full_ready = True
+
         # Kick off full background generation while the user starts watching the preview!
         if preview_dur and not full_ready:
+            schedule_full_background(video_id, alias, from_lang, video_url)
+        elif alias == "auto" and full_ready:
+            # still build polina in background for short videos
             schedule_full_background(video_id, alias, from_lang, video_url)
 
         return web.json_response(
