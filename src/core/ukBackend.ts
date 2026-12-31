@@ -460,9 +460,13 @@ export async function requestUkTranslation(
     };
   }
 
+  const directVideoSrc =
+    !isYt && videoEl?.currentSrc && /^https?:\/\//i.test(videoEl.currentSrc)
+      ? videoEl.currentSrc
+      : undefined;
   const payload = {
     videoId: target,
-    videoUrl,
+    videoUrl: directVideoSrc || videoUrl,
     voice,
     fromLang: resolvedFromLang,
     skipIfUk,

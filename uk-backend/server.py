@@ -124,18 +124,39 @@ def transcribe_with_groq_sync(
 
     with tempfile.TemporaryDirectory(prefix="vot_uk_groq_") as tmp:
         raw_pattern = str(Path(tmp) / "audio.%(ext)s")
-        cmd = [
-            str(BASE_DIR / ".venv" / "bin" / "yt-dlp"),
+        ytdlp_bin = str(BASE_DIR / ".venv" / "bin" / "yt-dlp")
+        base_cmd = [
+            ytdlp_bin,
             "--no-playlist",
             "-f",
-            "worstaudio/bestaudio",
+            "worstaudio/bestaudio/best",
             "-o",
             raw_pattern,
         ]
+        # try --download-sections first for speed, then fall back to full download (some muxed/http formats reject slicing)
+        attempts = []
         if max_dur:
-            cmd += ["--download-sections", f"*0-{int(max_dur) + 5}"]
-        cmd.append(video_url)
-        subprocess.run(cmd, capture_output=True, timeout=90, check=True)
+            attempts.append([*base_cmd, "--download-sections", f"*0-{int(max_dur) + 5}", video_url])
+        attempts.append([*base_cmd, video_url])
+
+        last_dl_err = ""
+        for cmd in attempts:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+            if proc.returncode == 0:
+                break
+            last_dl_err = (proc.stderr or proc.stdout or "").strip().splitlines()[-1:] or [""]
+            last_dl_err = last_dl_err[0]
+        else:
+            # last resort for direct mp4/webm/m3u8 URLs: pass straight to ffmpeg
+            direct_mp3 = Path(tmp) / "groq_in.mp3"
+            ff_direct = ["ffmpeg", "-y", "-i", video_url]
+            if max_dur:
+                ff_direct += ["-t", str(int(max_dur) + 5)]
+            ff_direct += ["-ar", "16000", "-ac", "1", "-b:a", "32k", str(direct_mp3)]
+            ff_proc = subprocess.run(ff_direct, capture_output=True, text=True, timeout=60)
+            if ff_proc.returncode != 0 or not direct_mp3.exists() or direct_mp3.stat().st_size < 1000:
+                print(f"[groq] yt-dlp failed for {video_url}: {last_dl_err}")
+                raise RuntimeError(f"yt-dlp failed: {last_dl_err}")
 
         downloaded = [p for p in Path(tmp).iterdir() if p.is_file() and p.stat().st_size > 1000]
         if not downloaded:
@@ -143,11 +164,12 @@ def transcribe_with_groq_sync(
 
         # compress to lightweight 16kHz mono 32kbps mp3 (10 min ~= 2.4 MB, well under Groq's 25 MB limit)
         mp3_path = Path(tmp) / "groq_in.mp3"
-        ff_cmd = ["ffmpeg", "-y", "-i", str(downloaded[0])]
-        if max_dur:
-            ff_cmd += ["-t", str(int(max_dur) + 5)]
-        ff_cmd += ["-ar", "16000", "-ac", "1", "-b:a", "32k", str(mp3_path)]
-        subprocess.run(ff_cmd, capture_output=True, timeout=60, check=True)
+        if downloaded[0] != mp3_path:
+            ff_cmd = ["ffmpeg", "-y", "-i", str(downloaded[0])]
+            if max_dur:
+                ff_cmd += ["-t", str(int(max_dur) + 5)]
+            ff_cmd += ["-ar", "16000", "-ac", "1", "-b:a", "32k", str(mp3_path)]
+            subprocess.run(ff_cmd, capture_output=True, timeout=60, check=True)
 
         audio_bytes = mp3_path.read_bytes()
         data: dict[str, object] = {
