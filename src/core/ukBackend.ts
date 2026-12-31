@@ -375,41 +375,221 @@ async function fetchHtml5CaptionsInBrowser(
   return null;
 }
 
-function resolveUniquePostUrl(videoEl: HTMLVideoElement | undefined, fallbackUrl: string): string {
+const RESERVED_INSTA_SLUGS = new Set([
+  "audio",
+  "videos",
+  "saved",
+  "original",
+  "explore",
+  "direct",
+  "stories",
+  "accounts",
+  "about",
+  "reels",
+  "reel",
+]);
+
+const claimedPostUrlToVideo = new Map<
+  string,
+  { ref: WeakRef<HTMLVideoElement>; src: string }
+>();
+
+export function isFeedViewportGatedHost(): boolean {
+  return /(^|\.)(instagram\.com|threads\.net|threads\.com)$/i.test(
+    globalThis.location?.hostname || "",
+  );
+}
+
+export function isMetaOrRedditHost(): boolean {
+  return /(^|\.)(instagram\.com|threads\.net|threads\.com|reddit\.com)$/i.test(
+    globalThis.location?.hostname || "",
+  );
+}
+
+export function isVideoVisibleInViewport(
+  videoEl: HTMLVideoElement | undefined,
+): boolean {
+  if (!videoEl || !videoEl.isConnected) return false;
+  const rect = videoEl.getBoundingClientRect();
+  if (rect.width < 120 || rect.height < 120) return false;
+  const vw = globalThis.innerWidth || document.documentElement.clientWidth;
+  const vh = globalThis.innerHeight || document.documentElement.clientHeight;
+  const centerX = rect.left + rect.width / 2;
+  const centerY = rect.top + rect.height / 2;
+  return centerX > 0 && centerX < vw && centerY > 0 && centerY < vh;
+}
+
+function isPostUrlClaimedByAnotherActiveVideo(
+  postUrl: string,
+  videoEl: HTMLVideoElement,
+): boolean {
+  const existing = claimedPostUrlToVideo.get(postUrl);
+  if (!existing) return false;
+  const owner = existing.ref.deref();
+  if (!owner || !owner.isConnected) {
+    claimedPostUrlToVideo.delete(postUrl);
+    return false;
+  }
+  const curSrc = videoEl.currentSrc || videoEl.src || "";
+  if (owner !== videoEl) {
+    return true;
+  }
+  // Same <video> DOM node recycled by Instagram with a brand-new blob/media src
+  if (existing.src && curSrc && existing.src !== curSrc) {
+    return true;
+  }
+  return false;
+}
+
+function claimPostUrlForVideo(postUrl: string, videoEl: HTMLVideoElement): void {
+  claimedPostUrlToVideo.set(postUrl, {
+    ref: new WeakRef(videoEl),
+    src: videoEl.currentSrc || videoEl.src || "",
+  });
+}
+
+function extractCanonicalPostUrl(
+  rawHref: string,
+  isInsta: boolean,
+  isThreads: boolean,
+  isReddit: boolean,
+): string | null {
+  try {
+    const u = new URL(rawHref, window.location.origin);
+    if (isInsta) {
+      const m = u.pathname.match(/\/(reels?|p)\/([A-Za-z0-9_-]{5,})(?:\/|$)/i);
+      if (!m) return null;
+      const kind = m[1].toLowerCase().startsWith("reel") ? "reel" : "p";
+      const code = m[2];
+      if (RESERVED_INSTA_SLUGS.has(code.toLowerCase())) return null;
+      return `${u.origin}/${kind}/${code}/`;
+    }
+    if (isThreads) {
+      const m = u.pathname.match(/\/post\/([A-Za-z0-9_-]{5,})(?:\/|$)/i);
+      if (!m) return null;
+      return `${u.origin}/post/${m[1]}/`;
+    }
+    if (isReddit) {
+      const m = u.pathname.match(/(\/r\/[^/]+\/comments\/[A-Za-z0-9_]+(?:\/[^/]*)?)/i);
+      if (!m) return null;
+      return `${u.origin}${m[1].replace(/\/+$/, "")}/`;
+    }
+  } catch {
+    // ignore malformed URL
+  }
+  return null;
+}
+
+export function resolveUniquePostUrl(
+  videoEl: HTMLVideoElement | undefined,
+  fallbackUrl: string,
+  allowClaimCheck = true,
+): string {
   const host = window.location.hostname;
   const isInsta = /(^|\.)instagram\.com$/i.test(host);
   const isThreads = /(^|\.)(threads\.net|threads\.com)$/i.test(host);
-  if (!videoEl || (!isInsta && !isThreads)) {
+  const isReddit = /(^|\.)reddit\.com$/i.test(host);
+  if (!videoEl || (!isInsta && !isThreads && !isReddit)) {
     return fallbackUrl;
   }
 
-  // 1. trust the current URL bar if it already contains a specific reel/post shortcode
-  const pathMatch = window.location.pathname.match(/\/(?:reels?|p|post)\/([A-Za-z0-9_-]{5,})/i);
-  if (pathMatch) {
-    return `${window.location.origin}${window.location.pathname.replace(/\/+$/, "")}/`;
+  // 0. Reddit shreddit-post permalink attribute
+  if (isReddit) {
+    const postEl = videoEl.closest("shreddit-post");
+    const permalink = postEl?.getAttribute("permalink");
+    if (permalink) {
+      const canonical = extractCanonicalPostUrl(permalink, false, false, true);
+      if (canonical) {
+        claimPostUrlForVideo(canonical, videoEl);
+        return canonical;
+      }
+    }
   }
 
-  // 2. walk up ONLY while the ancestor contains a SINGLE reel/post link (never bleed into a neighbor in the feed!)
-  const linkSelector = isInsta ? 'a[href*="/reel/"], a[href*="/p/"]' : 'a[href*="/post/"]';
+  // 1. Walk up DOM ONLY while the container holds at most THIS single <video>
+  // Group links by canonical post URL so multiple links to the SAME reel (e.g. comments + timestamp) succeed!
+  const linkSelector = isInsta
+    ? 'a[href*="/reel/"], a[href*="/reels/"], a[href*="/p/"]'
+    : isThreads
+      ? 'a[href*="/post/"]'
+      : 'a[href*="/comments/"]';
   let node: HTMLElement | null = videoEl.parentElement;
   for (let depth = 0; depth < 14 && node; depth++) {
-    const links = node.querySelectorAll<HTMLAnchorElement>(linkSelector);
-    if (links.length > 1) {
+    if (node.querySelectorAll("video").length > 1) {
       break;
     }
-    if (links.length === 1 && links[0].href) {
-      try {
-        const u = new URL(links[0].href, window.location.origin);
-        u.search = "";
-        u.hash = "";
-        return u.toString();
-      } catch {
-        // ignore invalid href
+    const links = node.querySelectorAll<HTMLAnchorElement>(linkSelector);
+    if (links.length > 0) {
+      const uniqueUrls = new Set<string>();
+      for (let i = 0; i < links.length; i++) {
+        const canonical = extractCanonicalPostUrl(
+          links[i].href,
+          isInsta,
+          isThreads,
+          isReddit,
+        );
+        if (canonical) uniqueUrls.add(canonical);
+      }
+      if (uniqueUrls.size > 1) {
+        break;
+      }
+      if (uniqueUrls.size === 1) {
+        const resolved = Array.from(uniqueUrls)[0];
+        claimPostUrlForVideo(resolved, videoEl);
+        return resolved;
       }
     }
     node = node.parentElement;
   }
+
+  // 2. Trust the browser URL bar ONLY when THIS <video> is actively visible in the viewport
+  // AND that shortcode isn't already owned by the previous <video> during a Reel swipe!
+  if (isVideoVisibleInViewport(videoEl)) {
+    const fromLocation = extractCanonicalPostUrl(
+      window.location.href,
+      isInsta,
+      isThreads,
+      isReddit,
+    );
+    if (fromLocation) {
+      if (
+        !allowClaimCheck ||
+        !isPostUrlClaimedByAnotherActiveVideo(fromLocation, videoEl)
+      ) {
+        claimPostUrlForVideo(fromLocation, videoEl);
+        return fromLocation;
+      }
+      return fallbackUrl;
+    }
+  }
+
   return fallbackUrl;
+}
+
+export async function waitForUniquePostUrl(
+  videoEl: HTMLVideoElement | undefined,
+  fallbackUrl: string,
+  maxWaitMs = 1400,
+): Promise<string> {
+  if (!videoEl || !isMetaOrRedditHost()) {
+    return fallbackUrl;
+  }
+  const immediate = resolveUniquePostUrl(videoEl, "", true);
+  if (immediate) return immediate;
+
+  const started = Date.now();
+  while (Date.now() - started < maxWaitMs) {
+    if (!isVideoVisibleInViewport(videoEl)) {
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 100));
+    const next = resolveUniquePostUrl(videoEl, "", true);
+    if (next) return next;
+  }
+
+  // Last resort if visible and URL bar has a shortcode (e.g. recycled <video> on the same post)
+  const relaxed = resolveUniquePostUrl(videoEl, "", false);
+  return relaxed || fallbackUrl;
 }
 
 export async function requestUkTranslation(
@@ -421,9 +601,19 @@ export async function requestUkTranslation(
   skipIfUk = false,
 ): Promise<VideoTranslationResponse> {
   const isYt = isYoutubeVideo(videoData) && /^[A-Za-z0-9_-]{11}$/.test(videoData.videoId || "");
-  const rawVideoUrl = videoData.url || window.location.href;
-  const videoUrl = isYt ? rawVideoUrl : resolveUniquePostUrl(videoEl, rawVideoUrl);
-  const mediaId = videoData.videoId && videoData.videoId !== rawVideoUrl ? videoData.videoId : "";
+  const isMetaReddit = isMetaOrRedditHost();
+  const rawVideoUrl = isMetaReddit
+    ? window.location.href
+    : videoData.url || window.location.href;
+  const videoUrl = isYt
+    ? rawVideoUrl
+    : await waitForUniquePostUrl(videoEl, rawVideoUrl);
+  // Only use videoData.videoId as mediaId on non-Meta/Reddit hosts (e.g. X/Twitter multi-video tweets)
+  // so a stale videoData.videoId from a previous Reel can never poison the next Reel!
+  const mediaId =
+    !isMetaReddit && videoData.videoId && videoData.videoId !== rawVideoUrl
+      ? videoData.videoId
+      : "";
   // On multi-video posts (e.g. X/Twitter threads/tweets) and Reels feeds, distinguish each video uniquely
   const target = isYt
     ? videoData.videoId

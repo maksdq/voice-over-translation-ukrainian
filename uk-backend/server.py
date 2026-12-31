@@ -1245,17 +1245,33 @@ async def handle_translate(request: web.Request) -> web.Response:
         )
         full_ready = target_dur is None
 
-        # short-video fast path: if the raw transcript ends within the preview window, promote straight to full
+        # short-video fast path: if the transcript ends well before the preview cutoff (e.g. Reels/TikToks/Shorts < 175s), promote straight to full without re-running Groq + DeepL!
         if preview_dur and not full_ready:
+            is_complete_short_video = False
             raw_full = load_raw_client_segments(video_id, None)
             if raw_full and raw_full[0] and raw_full[0][-1].end <= preview_dur + 5.0:
-                src_mp3 = CACHE_DIR / mp3_name
-                if src_mp3.exists() and not full_path.exists():
-                    import shutil
+                is_complete_short_video = True
+            else:
+                _, _, preview_json_path = cache_names(video_id, alias, preview_dur)
+                if preview_json_path.exists() and dur > 0 and dur <= max(10.0, preview_dur - 8.0):
+                    try:
+                        p_items = json.loads(preview_json_path.read_text(encoding="utf-8"))
+                        if p_items and float(p_items[-1].get("end") or 0) <= preview_dur - 5.0:
+                            is_complete_short_video = True
+                    except Exception:
+                        pass
+            if is_complete_short_video:
+                import shutil
 
+                src_mp3 = CACHE_DIR / mp3_name
+                _, _, preview_json_path = cache_names(video_id, alias, preview_dur)
+                _, _, full_json_path = cache_names(video_id, alias, None)
+                if preview_json_path.exists() and not full_json_path.exists():
+                    shutil.copy2(preview_json_path, full_json_path)
+                if src_mp3.exists() and not full_path.exists():
                     shutil.copy2(src_mp3, full_path)
-                    mp3_name = full_name
-                    full_ready = True
+                mp3_name = full_name
+                full_ready = True
 
         # Kick off full background generation while the user starts watching the preview!
         if preview_dur and not full_ready:

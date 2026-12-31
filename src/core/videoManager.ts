@@ -1,5 +1,9 @@
 import YoutubeHelper from "@vot.js/ext/helpers/youtube";
 import { getVideoData } from "@vot.js/ext/utils/videoData";
+import {
+  isMetaOrRedditHost,
+  waitForUniquePostUrl,
+} from "./ukBackend";
 import votConfig from "@vot.js/shared/config";
 import { availableLangs } from "@vot.js/shared/consts";
 import type { RequestLang, ResponseLang } from "@vot.js/shared/types/data";
@@ -520,12 +524,30 @@ export class VOTVideoManager {
   private async fetchRawVideoData() {
     const { site, data } = this.videoHandler;
     try {
-      return await getVideoData(site, {
+      const raw = await getVideoData(site, {
         fetchFn: GM_fetch,
         video: this.videoHandler.video,
         language: localizationProvider.lang,
         mediaProxy: normalizeMediaProxyHost(data?.mediaProxyHost),
       });
+      if (isMetaOrRedditHost()) {
+        const uniqueUrl = await waitForUniquePostUrl(
+          this.videoHandler.video,
+          "",
+          900,
+        );
+        if (uniqueUrl) {
+          raw.url = uniqueUrl;
+          raw.videoId = uniqueUrl;
+        } else {
+          const srcTag =
+            this.videoHandler.video?.currentSrc ||
+            this.videoHandler.video?.src ||
+            "feed";
+          raw.videoId = `${raw.url}#${srcTag}`;
+        }
+      }
+      return raw;
     } catch (err) {
       // Helper messages can echo video ids and titles, so only the stack is sent.
       captureException(err, {

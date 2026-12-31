@@ -10,6 +10,11 @@ import {
 } from "../../core/hostPolicies";
 import { resetAndHideLifecycle } from "../../core/lifecycleShared";
 import { getPlatformEventConfig } from "../../core/platformEvents";
+import {
+  isFeedViewportGatedHost,
+  isVideoVisibleInViewport,
+  waitForUniquePostUrl,
+} from "../../core/ukBackend";
 import { VolumeSyncMode } from "../../types/storage";
 import debug from "../../utils/debug";
 import { containsCrossShadow } from "../../utils/dom";
@@ -484,6 +489,60 @@ function bindVideoLifecycleEvents(ctx: ExtraEventsContext): void {
       if (!globalThis.location.pathname.startsWith("/shorts/")) return;
       queueSetCanPlay();
     });
+  }
+  if (isFeedViewportGatedHost()) {
+    let lastActivePostKey = "";
+    let settleTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const handleFeedViewportOrUrlChange = () => {
+      const visible = isVideoVisibleInViewport(self.video);
+      if (!visible) {
+        if (settleTimer !== undefined) {
+          clearTimeout(settleTimer);
+          settleTimer = undefined;
+        }
+        // Immediately stop old Reel voice-over the moment the video scrolls out of view!
+        if (self.hasActiveSource() || self.activeTranslation) {
+          self.actionsAbortController?.abort();
+          void self.stopTranslation();
+        }
+        return;
+      }
+
+      if (settleTimer !== undefined) {
+        clearTimeout(settleTimer);
+      }
+      settleTimer = setTimeout(async () => {
+        settleTimer = undefined;
+        if (!isVideoVisibleInViewport(self.video)) return;
+        const postUrl = await waitForUniquePostUrl(self.video, "", 1000);
+        const src = self.video.currentSrc || self.video.src || "";
+        const nextKey = `${postUrl || globalThis.location.href}||${src}`;
+        if (
+          (nextKey === lastActivePostKey && self.videoData?.videoId) ||
+          (postUrl && self.videoData?.videoId === postUrl)
+        ) {
+          lastActivePostKey = nextKey;
+          return;
+        }
+        lastActivePostKey = nextKey;
+        if (self.hasActiveSource() || self.activeTranslation) {
+          self.actionsAbortController?.abort();
+          await self.stopTranslation();
+        }
+        self.videoData = undefined;
+        self.firstPlay = true;
+        self.translationOrchestrator.reset();
+        queueSetCanPlay();
+      }, 280);
+    };
+
+    add(globalThis, "scroll", handleFeedViewportOrUrlChange, {
+      capture: true,
+      passive: true,
+    });
+    add(globalThis, "popstate", handleFeedViewportOrUrlChange);
+    add(self.video, "playing", handleFeedViewportOrUrlChange);
   }
 }
 

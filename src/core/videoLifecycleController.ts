@@ -9,6 +9,11 @@ import debug from "../utils/debug";
 import { containsCrossShadow } from "../utils/dom";
 import { findConnectedContainerBySelector } from "./containerResolution";
 import { hideLifecycleOverlay, resetAndHideLifecycle } from "./lifecycleShared";
+import {
+  isFeedViewportGatedHost,
+  isVideoVisibleInViewport,
+  resolveUniquePostUrl,
+} from "./ukBackend";
 
 export interface VideoLifecycleHost {
   video: HTMLVideoElement;
@@ -139,7 +144,10 @@ export class VideoLifecycleController {
     }
 
     const src = this.host.video.currentSrc || this.host.video.src || "";
-    return `${globalThis.location.href}||${src}||${hasSrcObject}`;
+    const resolvedPost = isFeedViewportGatedHost()
+      ? resolveUniquePostUrl(this.host.video, "")
+      : "";
+    return `${resolvedPost || globalThis.location.href}||${src}||${hasSrcObject}`;
   }
 
   private resolveContainer(): HTMLElement {
@@ -199,6 +207,15 @@ export class VideoLifecycleController {
   }
 
   private async runSetCanPlayOnce() {
+    if (
+      isFeedViewportGatedHost() &&
+      !isVideoVisibleInViewport(this.host.video)
+    ) {
+      debug.log(
+        "[VideoLifecycle] deferring setCanPlay for off-screen feed video",
+      );
+      return;
+    }
     const sourceKey = this.getCurrentSourceKey();
     if (
       this.host.videoData?.videoId &&

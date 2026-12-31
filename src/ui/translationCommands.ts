@@ -1,4 +1,5 @@
 import logger from "#utils/logger.ts";
+import { isMetaOrRedditHost } from "../core/ukBackend";
 import { t } from "../localization/localizationProvider";
 import { openAuthWindow } from "../modules/auth/window";
 import { deleteExpiredAccount } from "../stores/account";
@@ -16,11 +17,10 @@ type TranslationButtonCommandDeps = {
 };
 
 async function getVideoDataForTranslation(videoHandler: VideoHandler) {
-  if (!videoHandler.videoData?.videoId) {
-    throw new VOTLocalizedError("VOTNoVideoIDFound");
-  }
-
-  if (shouldRefreshVideoDataBeforeTranslation(videoHandler)) {
+  if (
+    !videoHandler.videoData?.videoId ||
+    shouldRefreshVideoDataBeforeTranslation(videoHandler)
+  ) {
     videoHandler.videoData = await videoHandler.getVideoData();
   }
 
@@ -35,7 +35,8 @@ function shouldRefreshVideoDataBeforeTranslation(videoHandler: VideoHandler) {
   return (
     (videoHandler.site.host === "vk" &&
       videoHandler.site.additionalData === "clips") ||
-    videoHandler.site.host === "douyin"
+    videoHandler.site.host === "douyin" ||
+    isMetaOrRedditHost()
   );
 }
 

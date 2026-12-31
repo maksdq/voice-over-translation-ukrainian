@@ -7,7 +7,7 @@
 // @name:ru        [VOT] - Закадровый перевод видео
 // @name:zh        [VOT] - 配音翻译
 // @namespace      vot
-// @version        1.12.37
+// @version        1.12.38
 // @author         Toil, SashaXser, MrSoczekXD, mynovelhost, sodapng
 // @description    Fork of voice-over-translation with Ukrainian Edge TTS backend (Ostap / Polina)
 // @description:de Sieh dir Videos in anderen Sprachen mit Voice-over-Übersetzung und Untertiteln in jedem Browser an
@@ -288,7 +288,7 @@
 // @grant          GM.xmlHttpRequest
 // @grant          window.focus
 // ==/UserScript==
-(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"991def83-49d4-45e8-9cec-8f9943ed94f0",l:291}}}catch(e){}})();
+(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"ad878037-fad1-4f82-b434-8162613593a7",l:291}}}catch(e){}})();
 
 var vot = (function(exports) {
 	Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
@@ -11600,7 +11600,7 @@ var vot = (function(exports) {
 	}
 	function getRuntimeInfo() {
 		return {
-			version: "1.12.37",
+			version: "1.12.38",
 			environment: "master",
 			env: getEnvironmentInfo$1(),
 			debugIds: readDebugIdRegistry()
@@ -11611,7 +11611,7 @@ var vot = (function(exports) {
 			method: "POST",
 			headers: {
 				"Content-Type": "application/x-sentry-envelope",
-				"X-Sentry-Auth": buildAuthHeader("1.12.37")
+				"X-Sentry-Auth": buildAuthHeader("1.12.38")
 			},
 			body: buildEnvelope(event),
 			forceGmXhr: true,
@@ -12127,7 +12127,7 @@ var vot = (function(exports) {
 		return buildVersion || scriptVersion || "unknown";
 	}
 	function getRuntimeLocaleVersion() {
-		return resolveRuntimeLocaleVersion(String("1.12.37"), String(getGMInfo()?.script?.version || ""));
+		return resolveRuntimeLocaleVersion(String("1.12.38"), String(getGMInfo()?.script?.version || ""));
 	}
 	var LocalizationProvider = class {
 		lang;
@@ -33959,32 +33959,146 @@ var vot = (function(exports) {
 		}
 		return null;
 	}
-	function resolveUniquePostUrl(videoEl, fallbackUrl) {
+	var RESERVED_INSTA_SLUGS = new Set([
+		"audio",
+		"videos",
+		"saved",
+		"original",
+		"explore",
+		"direct",
+		"stories",
+		"accounts",
+		"about",
+		"reels",
+		"reel"
+	]);
+	var claimedPostUrlToVideo = new Map();
+	function isFeedViewportGatedHost() {
+		return /(^|\.)(instagram\.com|threads\.net|threads\.com)$/i.test(globalThis.location?.hostname || "");
+	}
+	function isMetaOrRedditHost() {
+		return /(^|\.)(instagram\.com|threads\.net|threads\.com|reddit\.com)$/i.test(globalThis.location?.hostname || "");
+	}
+	function isVideoVisibleInViewport(videoEl) {
+		if (!videoEl || !videoEl.isConnected) return false;
+		const rect = videoEl.getBoundingClientRect();
+		if (rect.width < 120 || rect.height < 120) return false;
+		const vw = globalThis.innerWidth || document.documentElement.clientWidth;
+		const vh = globalThis.innerHeight || document.documentElement.clientHeight;
+		const centerX = rect.left + rect.width / 2;
+		const centerY = rect.top + rect.height / 2;
+		return centerX > 0 && centerX < vw && centerY > 0 && centerY < vh;
+	}
+	function isPostUrlClaimedByAnotherActiveVideo(postUrl, videoEl) {
+		const existing = claimedPostUrlToVideo.get(postUrl);
+		if (!existing) return false;
+		const owner = existing.ref.deref();
+		if (!owner || !owner.isConnected) {
+			claimedPostUrlToVideo.delete(postUrl);
+			return false;
+		}
+		const curSrc = videoEl.currentSrc || videoEl.src || "";
+		if (owner !== videoEl) return true;
+		if (existing.src && curSrc && existing.src !== curSrc) return true;
+		return false;
+	}
+	function claimPostUrlForVideo(postUrl, videoEl) {
+		claimedPostUrlToVideo.set(postUrl, {
+			ref: new WeakRef(videoEl),
+			src: videoEl.currentSrc || videoEl.src || ""
+		});
+	}
+	function extractCanonicalPostUrl(rawHref, isInsta, isThreads, isReddit) {
+		try {
+			const u = new URL(rawHref, window.location.origin);
+			if (isInsta) {
+				const m = u.pathname.match(/\/(reels?|p)\/([A-Za-z0-9_-]{5,})(?:\/|$)/i);
+				if (!m) return null;
+				const kind = m[1].toLowerCase().startsWith("reel") ? "reel" : "p";
+				const code = m[2];
+				if (RESERVED_INSTA_SLUGS.has(code.toLowerCase())) return null;
+				return `${u.origin}/${kind}/${code}/`;
+			}
+			if (isThreads) {
+				const m = u.pathname.match(/\/post\/([A-Za-z0-9_-]{5,})(?:\/|$)/i);
+				if (!m) return null;
+				return `${u.origin}/post/${m[1]}/`;
+			}
+			if (isReddit) {
+				const m = u.pathname.match(/(\/r\/[^/]+\/comments\/[A-Za-z0-9_]+(?:\/[^/]*)?)/i);
+				if (!m) return null;
+				return `${u.origin}${m[1].replace(/\/+$/, "")}/`;
+			}
+		} catch {}
+		return null;
+	}
+	function resolveUniquePostUrl(videoEl, fallbackUrl, allowClaimCheck = true) {
 		const host = window.location.hostname;
 		const isInsta = /(^|\.)instagram\.com$/i.test(host);
 		const isThreads = /(^|\.)(threads\.net|threads\.com)$/i.test(host);
-		if (!videoEl || !isInsta && !isThreads) return fallbackUrl;
-		if (window.location.pathname.match(/\/(?:reels?|p|post)\/([A-Za-z0-9_-]{5,})/i)) return `${window.location.origin}${window.location.pathname.replace(/\/+$/, "")}/`;
-		const linkSelector = isInsta ? "a[href*=\"/reel/\"], a[href*=\"/p/\"]" : "a[href*=\"/post/\"]";
+		const isReddit = /(^|\.)reddit\.com$/i.test(host);
+		if (!videoEl || !isInsta && !isThreads && !isReddit) return fallbackUrl;
+		if (isReddit) {
+			const permalink = videoEl.closest("shreddit-post")?.getAttribute("permalink");
+			if (permalink) {
+				const canonical = extractCanonicalPostUrl(permalink, false, false, true);
+				if (canonical) {
+					claimPostUrlForVideo(canonical, videoEl);
+					return canonical;
+				}
+			}
+		}
+		const linkSelector = isInsta ? "a[href*=\"/reel/\"], a[href*=\"/reels/\"], a[href*=\"/p/\"]" : isThreads ? "a[href*=\"/post/\"]" : "a[href*=\"/comments/\"]";
 		let node = videoEl.parentElement;
 		for (let depth = 0; depth < 14 && node; depth++) {
+			if (node.querySelectorAll("video").length > 1) break;
 			const links = node.querySelectorAll(linkSelector);
-			if (links.length > 1) break;
-			if (links.length === 1 && links[0].href) try {
-				const u = new URL(links[0].href, window.location.origin);
-				u.search = "";
-				u.hash = "";
-				return u.toString();
-			} catch {}
+			if (links.length > 0) {
+				const uniqueUrls = new Set();
+				for (let i = 0; i < links.length; i++) {
+					const canonical = extractCanonicalPostUrl(links[i].href, isInsta, isThreads, isReddit);
+					if (canonical) uniqueUrls.add(canonical);
+				}
+				if (uniqueUrls.size > 1) break;
+				if (uniqueUrls.size === 1) {
+					const resolved = Array.from(uniqueUrls)[0];
+					claimPostUrlForVideo(resolved, videoEl);
+					return resolved;
+				}
+			}
 			node = node.parentElement;
+		}
+		if (isVideoVisibleInViewport(videoEl)) {
+			const fromLocation = extractCanonicalPostUrl(window.location.href, isInsta, isThreads, isReddit);
+			if (fromLocation) {
+				if (!allowClaimCheck || !isPostUrlClaimedByAnotherActiveVideo(fromLocation, videoEl)) {
+					claimPostUrlForVideo(fromLocation, videoEl);
+					return fromLocation;
+				}
+				return fallbackUrl;
+			}
 		}
 		return fallbackUrl;
 	}
+	async function waitForUniquePostUrl(videoEl, fallbackUrl, maxWaitMs = 1400) {
+		if (!videoEl || !isMetaOrRedditHost()) return fallbackUrl;
+		const immediate = resolveUniquePostUrl(videoEl, "", true);
+		if (immediate) return immediate;
+		const started = Date.now();
+		while (Date.now() - started < maxWaitMs) {
+			if (!isVideoVisibleInViewport(videoEl)) break;
+			await new Promise((r) => setTimeout(r, 100));
+			const next = resolveUniquePostUrl(videoEl, "", true);
+			if (next) return next;
+		}
+		return resolveUniquePostUrl(videoEl, "", false) || fallbackUrl;
+	}
 	async function requestUkTranslation(videoData, voice = "auto", fromLang, onTracksReady, videoEl, skipIfUk = false) {
 		const isYt = isYoutubeVideo(videoData) && /^[A-Za-z0-9_-]{11}$/.test(videoData.videoId || "");
-		const rawVideoUrl = videoData.url || window.location.href;
-		const videoUrl = isYt ? rawVideoUrl : resolveUniquePostUrl(videoEl, rawVideoUrl);
-		const mediaId = videoData.videoId && videoData.videoId !== rawVideoUrl ? videoData.videoId : "";
+		const isMetaReddit = isMetaOrRedditHost();
+		const rawVideoUrl = isMetaReddit ? window.location.href : videoData.url || window.location.href;
+		const videoUrl = isYt ? rawVideoUrl : await waitForUniquePostUrl(videoEl, rawVideoUrl);
+		const mediaId = !isMetaReddit && videoData.videoId && videoData.videoId !== rawVideoUrl ? videoData.videoId : "";
 		const target = isYt ? videoData.videoId : mediaId ? `${videoUrl}#${mediaId}` : videoEl?.currentSrc && !videoEl.currentSrc.startsWith("blob:") ? videoEl.currentSrc : videoUrl;
 		const isGenericFeedUrl = !isYt && /(?:instagram\.com\/reels?\/?$|instagram\.com\/?$|threads\.(?:net|com)\/(?:search|@[^/]+\/?)?$)/i.test(videoUrl.split("?")[0]);
 		const baseKey = `${target}${!isYt && videoEl?.currentSrc ? `#${videoEl.currentSrc}` : ""}:${voice}`;
@@ -34911,7 +35025,7 @@ var vot = (function(exports) {
 			const hasSrcObject = this.host.video.srcObject ? "1" : "0";
 			if (this.host.site.host === "youtube") return getYouTubeSourceKey(new URL(globalThis.location.href), hasSrcObject);
 			const src = this.host.video.currentSrc || this.host.video.src || "";
-			return `${globalThis.location.href}||${src}||${hasSrcObject}`;
+			return `${(isFeedViewportGatedHost() ? resolveUniquePostUrl(this.host.video, "") : "") || globalThis.location.href}||${src}||${hasSrcObject}`;
 		}
 		resolveContainer() {
 			const { site, video, container } = this.host;
@@ -34943,6 +35057,10 @@ var vot = (function(exports) {
 			}
 		}
 		async runSetCanPlayOnce() {
+			if (isFeedViewportGatedHost() && !isVideoVisibleInViewport(this.host.video)) {
+				debug.log("[VideoLifecycle] deferring setCanPlay for off-screen feed video");
+				return;
+			}
 			const sourceKey = this.getCurrentSourceKey();
 			if (this.host.videoData?.videoId && sourceKey === this.lastSetCanPlaySourceKey) {
 				debug.log("[VideoLifecycle] setCanPlay deduplicated for same source", { sourceKey });
@@ -35451,12 +35569,23 @@ var vot = (function(exports) {
 		async fetchRawVideoData() {
 			const { site, data } = this.videoHandler;
 			try {
-				return await getVideoData(site, {
+				const raw = await getVideoData(site, {
 					fetchFn: GM_fetch,
 					video: this.videoHandler.video,
 					language: localizationProvider.lang,
 					mediaProxy: normalizeMediaProxyHost(data?.mediaProxyHost)
 				});
+				if (isMetaOrRedditHost()) {
+					const uniqueUrl = await waitForUniquePostUrl(this.videoHandler.video, "", 900);
+					if (uniqueUrl) {
+						raw.url = uniqueUrl;
+						raw.videoId = uniqueUrl;
+					} else {
+						const srcTag = this.videoHandler.video?.currentSrc || this.videoHandler.video?.src || "feed";
+						raw.videoId = `${raw.url}#${srcTag}`;
+					}
+				}
+				return raw;
 			} catch (err) {
 				captureException(err, {
 					source: "videoData",
@@ -44346,7 +44475,7 @@ var vot = (function(exports) {
 	function createDefaultUpdaterInfo() {
 		return {
 			checkedAt: 0,
-			remoteVersion: "1.12.37"
+			remoteVersion: "1.12.38"
 		};
 	}
 	var [updaterInfo, setUpdaterInfo] = createStore(createDefaultUpdaterInfo());
@@ -44362,7 +44491,7 @@ var vot = (function(exports) {
 	function canCheckUpdate() {
 		return Date.now() - updaterInfo.checkedAt >= UPDATE_CHECK_INTERVAL;
 	}
-	var getAvailableUpdate = (version) => compareVersions(version, "1.12.37") > 0 ? version : false;
+	var getAvailableUpdate = (version) => compareVersions(version, "1.12.38") > 0 ? version : false;
 	async function checkUpdate() {
 		if (!canCheckUpdate()) return getAvailableUpdate(updaterInfo.remoteVersion);
 		let remoteVersion;
@@ -46349,13 +46478,12 @@ var vot = (function(exports) {
 	};
 	// src/ui/translationCommands.ts
 	async function getVideoDataForTranslation(videoHandler) {
-		if (!videoHandler.videoData?.videoId) throw new VOTLocalizedError("VOTNoVideoIDFound");
-		if (shouldRefreshVideoDataBeforeTranslation(videoHandler)) videoHandler.videoData = await videoHandler.getVideoData();
+		if (!videoHandler.videoData?.videoId || shouldRefreshVideoDataBeforeTranslation(videoHandler)) videoHandler.videoData = await videoHandler.getVideoData();
 		if (!videoHandler.videoData?.videoId) throw new VOTLocalizedError("VOTNoVideoIDFound");
 		return videoHandler.videoData;
 	}
 	function shouldRefreshVideoDataBeforeTranslation(videoHandler) {
-		return videoHandler.site.host === "vk" && videoHandler.site.additionalData === "clips" || videoHandler.site.host === "douyin";
+		return videoHandler.site.host === "vk" && videoHandler.site.additionalData === "clips" || videoHandler.site.host === "douyin" || isMetaOrRedditHost();
 	}
 	async function prepareAuthStateForTranslation(videoHandler) {
 		if (!await deleteExpiredAccount(videoHandler)) return;
@@ -48373,6 +48501,50 @@ var vot = (function(exports) {
 			if (!globalThis.location.pathname.startsWith("/shorts/")) return;
 			queueSetCanPlay();
 		});
+		if (isFeedViewportGatedHost()) {
+			let lastActivePostKey = "";
+			let settleTimer;
+			const handleFeedViewportOrUrlChange = () => {
+				if (!isVideoVisibleInViewport(self.video)) {
+					if (settleTimer !== void 0) {
+						clearTimeout(settleTimer);
+						settleTimer = void 0;
+					}
+					if (self.hasActiveSource() || self.activeTranslation) {
+						self.actionsAbortController?.abort();
+						self.stopTranslation();
+					}
+					return;
+				}
+				if (settleTimer !== void 0) clearTimeout(settleTimer);
+				settleTimer = setTimeout(async () => {
+					settleTimer = void 0;
+					if (!isVideoVisibleInViewport(self.video)) return;
+					const postUrl = await waitForUniquePostUrl(self.video, "", 1e3);
+					const src = self.video.currentSrc || self.video.src || "";
+					const nextKey = `${postUrl || globalThis.location.href}||${src}`;
+					if (nextKey === lastActivePostKey && self.videoData?.videoId || postUrl && self.videoData?.videoId === postUrl) {
+						lastActivePostKey = nextKey;
+						return;
+					}
+					lastActivePostKey = nextKey;
+					if (self.hasActiveSource() || self.activeTranslation) {
+						self.actionsAbortController?.abort();
+						await self.stopTranslation();
+					}
+					self.videoData = void 0;
+					self.firstPlay = true;
+					self.translationOrchestrator.reset();
+					queueSetCanPlay();
+				}, 280);
+			};
+			add(globalThis, "scroll", handleFeedViewportOrUrlChange, {
+				capture: true,
+				passive: true
+			});
+			add(globalThis, "popstate", handleFeedViewportOrUrlChange);
+			add(self.video, "playing", handleFeedViewportOrUrlChange);
+		}
 	}
 	function bindGlobalHotkeyActions(ctx) {
 		const { self, add } = ctx;
@@ -50342,4 +50514,4 @@ var vot = (function(exports) {
 	exports.bootstrapContentScript = bootstrapContentScript;
 	return exports;
 })({});
-//# debugId=991def83-49d4-45e8-9cec-8f9943ed94f0
+//# debugId=ad878037-fad1-4f82-b434-8162613593a7
