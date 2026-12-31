@@ -7,7 +7,7 @@
 // @name:ru        [VOT] - Закадровый перевод видео
 // @name:zh        [VOT] - 配音翻译
 // @namespace      vot
-// @version        1.12.30
+// @version        1.12.31
 // @author         Toil, SashaXser, MrSoczekXD, mynovelhost, sodapng
 // @description    Fork of voice-over-translation with Ukrainian Edge TTS backend (Ostap / Polina)
 // @description:de Sieh dir Videos in anderen Sprachen mit Voice-over-Übersetzung und Untertiteln in jedem Browser an
@@ -288,7 +288,7 @@
 // @grant          GM.xmlHttpRequest
 // @grant          window.focus
 // ==/UserScript==
-(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"9b7979ed-6074-440e-89db-e2f64ea48da1",l:291}}}catch(e){}})();
+(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"4e547a8b-13c0-4ef3-9afb-1535236f69e4",l:291}}}catch(e){}})();
 
 var vot = (function(exports) {
 	Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
@@ -11600,7 +11600,7 @@ var vot = (function(exports) {
 	}
 	function getRuntimeInfo() {
 		return {
-			version: "1.12.30",
+			version: "1.12.31",
 			environment: "master",
 			env: getEnvironmentInfo$1(),
 			debugIds: readDebugIdRegistry()
@@ -11611,7 +11611,7 @@ var vot = (function(exports) {
 			method: "POST",
 			headers: {
 				"Content-Type": "application/x-sentry-envelope",
-				"X-Sentry-Auth": buildAuthHeader("1.12.30")
+				"X-Sentry-Auth": buildAuthHeader("1.12.31")
 			},
 			body: buildEnvelope(event),
 			forceGmXhr: true,
@@ -12127,7 +12127,7 @@ var vot = (function(exports) {
 		return buildVersion || scriptVersion || "unknown";
 	}
 	function getRuntimeLocaleVersion() {
-		return resolveRuntimeLocaleVersion(String("1.12.30"), String(getGMInfo()?.script?.version || ""));
+		return resolveRuntimeLocaleVersion(String("1.12.31"), String(getGMInfo()?.script?.version || ""));
 	}
 	var LocalizationProvider = class {
 		lang;
@@ -33959,11 +33959,32 @@ var vot = (function(exports) {
 		}
 		return null;
 	}
+	function resolveUniquePostUrl(videoEl, fallbackUrl) {
+		const host = window.location.hostname;
+		const isInsta = /(^|\.)instagram\.com$/i.test(host);
+		const isThreads = /(^|\.)(threads\.net|threads\.com)$/i.test(host);
+		if (!videoEl || !isInsta && !isThreads) return fallbackUrl;
+		const linkSelector = isInsta ? "a[href*=\"/reel/\"], a[href*=\"/p/\"]" : "a[href*=\"/post/\"]";
+		let node = videoEl.parentElement;
+		for (let depth = 0; depth < 14 && node; depth++) {
+			const link = node.querySelector(linkSelector);
+			if (link?.href) try {
+				const u = new URL(link.href, window.location.origin);
+				u.search = "";
+				u.hash = "";
+				return u.toString();
+			} catch {}
+			node = node.parentElement;
+		}
+		return fallbackUrl;
+	}
 	async function requestUkTranslation(videoData, voice = "auto", fromLang, onTracksReady, videoEl, skipIfUk = false) {
 		const isYt = isYoutubeVideo(videoData) && /^[A-Za-z0-9_-]{11}$/.test(videoData.videoId || "");
-		const videoUrl = videoData.url || window.location.href;
-		const mediaId = videoData.videoId && videoData.videoId !== videoUrl ? videoData.videoId : "";
+		const rawVideoUrl = videoData.url || window.location.href;
+		const videoUrl = isYt ? rawVideoUrl : resolveUniquePostUrl(videoEl, rawVideoUrl);
+		const mediaId = videoData.videoId && videoData.videoId !== rawVideoUrl ? videoData.videoId : "";
 		const target = isYt ? videoData.videoId : mediaId ? `${videoUrl}#${mediaId}` : videoEl?.currentSrc && !videoEl.currentSrc.startsWith("blob:") ? videoEl.currentSrc : videoUrl;
+		const isGenericFeedUrl = !isYt && /(?:instagram\.com\/reels?\/?$|instagram\.com\/?$|threads\.(?:net|com)\/(?:search|@[^/]+\/?)?$)/i.test(videoUrl.split("?")[0]);
 		const baseKey = `${target}${!isYt && videoEl?.currentSrc ? `#${videoEl.currentSrc}` : ""}:${voice}`;
 		const fullCached = blobUrlCache.get(`${baseKey}:full`);
 		if (fullCached) {
@@ -33985,7 +34006,7 @@ var vot = (function(exports) {
 		}
 		const normalizedFrom = fromLang && fromLang !== "auto" ? `&fromLang=${encodeURIComponent(fromLang)}` : "";
 		const skipParam = skipIfUk ? "&skipIfUk=1" : "";
-		try {
+		if (!isGenericFeedUrl) try {
 			const checkData = await (await GM_fetch(`${UK_BACKEND_URL}/translate?videoId=${encodeURIComponent(target)}&voice=${encodeURIComponent(voice)}${normalizedFrom}${skipParam}&checkCache=1`, {
 				method: "GET",
 				timeout: 15e3
@@ -44262,7 +44283,7 @@ var vot = (function(exports) {
 	function createDefaultUpdaterInfo() {
 		return {
 			checkedAt: 0,
-			remoteVersion: "1.12.30"
+			remoteVersion: "1.12.31"
 		};
 	}
 	var [updaterInfo, setUpdaterInfo] = createStore(createDefaultUpdaterInfo());
@@ -44278,7 +44299,7 @@ var vot = (function(exports) {
 	function canCheckUpdate() {
 		return Date.now() - updaterInfo.checkedAt >= UPDATE_CHECK_INTERVAL;
 	}
-	var getAvailableUpdate = (version) => compareVersions(version, "1.12.30") > 0 ? version : false;
+	var getAvailableUpdate = (version) => compareVersions(version, "1.12.31") > 0 ? version : false;
 	async function checkUpdate() {
 		if (!canCheckUpdate()) return getAvailableUpdate(updaterInfo.remoteVersion);
 		let remoteVersion;
@@ -50243,4 +50264,4 @@ var vot = (function(exports) {
 	exports.bootstrapContentScript = bootstrapContentScript;
 	return exports;
 })({});
-//# debugId=9b7979ed-6074-440e-89db-e2f64ea48da1
+//# debugId=4e547a8b-13c0-4ef3-9afb-1535236f69e4

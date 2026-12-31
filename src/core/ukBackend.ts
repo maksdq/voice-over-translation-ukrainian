@@ -375,6 +375,34 @@ async function fetchHtml5CaptionsInBrowser(
   return null;
 }
 
+function resolveUniquePostUrl(videoEl: HTMLVideoElement | undefined, fallbackUrl: string): string {
+  const host = window.location.hostname;
+  const isInsta = /(^|\.)instagram\.com$/i.test(host);
+  const isThreads = /(^|\.)(threads\.net|threads\.com)$/i.test(host);
+  if (!videoEl || (!isInsta && !isThreads)) {
+    return fallbackUrl;
+  }
+
+  // walk up from <video> to find the closest post/reel link so scrolling /reels/ or feed never collides
+  const linkSelector = isInsta ? 'a[href*="/reel/"], a[href*="/p/"]' : 'a[href*="/post/"]';
+  let node: HTMLElement | null = videoEl.parentElement;
+  for (let depth = 0; depth < 14 && node; depth++) {
+    const link = node.querySelector<HTMLAnchorElement>(linkSelector);
+    if (link?.href) {
+      try {
+        const u = new URL(link.href, window.location.origin);
+        u.search = "";
+        u.hash = "";
+        return u.toString();
+      } catch {
+        // ignore invalid href
+      }
+    }
+    node = node.parentElement;
+  }
+  return fallbackUrl;
+}
+
 export async function requestUkTranslation(
   videoData: VideoData,
   voice: UkVoiceMode = "auto",
@@ -384,9 +412,10 @@ export async function requestUkTranslation(
   skipIfUk = false,
 ): Promise<VideoTranslationResponse> {
   const isYt = isYoutubeVideo(videoData) && /^[A-Za-z0-9_-]{11}$/.test(videoData.videoId || "");
-  const videoUrl = videoData.url || window.location.href;
-  const mediaId = videoData.videoId && videoData.videoId !== videoUrl ? videoData.videoId : "";
-  // On multi-video posts (e.g. X/Twitter threads/tweets), distinguish each video by its videoId (and DOM src for local cache)
+  const rawVideoUrl = videoData.url || window.location.href;
+  const videoUrl = isYt ? rawVideoUrl : resolveUniquePostUrl(videoEl, rawVideoUrl);
+  const mediaId = videoData.videoId && videoData.videoId !== rawVideoUrl ? videoData.videoId : "";
+  // On multi-video posts (e.g. X/Twitter threads/tweets) and Reels feeds, distinguish each video uniquely
   const target = isYt
     ? videoData.videoId
     : mediaId
@@ -394,6 +423,11 @@ export async function requestUkTranslation(
       : videoEl?.currentSrc && !videoEl.currentSrc.startsWith("blob:")
         ? videoEl.currentSrc
         : videoUrl;
+  const isGenericFeedUrl =
+    !isYt &&
+    /(?:instagram\.com\/reels?\/?$|instagram\.com\/?$|threads\.(?:net|com)\/(?:search|@[^/]+\/?)?$)/i.test(
+      videoUrl.split("?")[0],
+    );
   const localSrcHint = !isYt && videoEl?.currentSrc ? `#${videoEl.currentSrc}` : "";
   const baseKey = `${target}${localSrcHint}:${voice}`;
   const fullCached = blobUrlCache.get(`${baseKey}:full`);
@@ -417,32 +451,34 @@ export async function requestUkTranslation(
     };
   }
 
-  // check server cache first so popular videos skip browser subtitle fetch completely
+  // check server cache first (skip for generic feed URLs where multiple videos share the same page URL)
   const normalizedFrom =
     fromLang && fromLang !== "auto" ? `&fromLang=${encodeURIComponent(fromLang)}` : "";
   const skipParam = skipIfUk ? "&skipIfUk=1" : "";
-  try {
-    const checkRes = await GM_fetch(
-      `${UK_BACKEND_URL}/translate?videoId=${encodeURIComponent(target)}&voice=${encodeURIComponent(voice)}${normalizedFrom}${skipParam}&checkCache=1`,
-      { method: "GET", timeout: 15000 },
-    );
-    const checkData = (await checkRes.json()) as {
-      translated?: boolean;
-      url?: string;
-      translationId?: string;
-    };
-    if (checkData?.translated && checkData.url) {
-      const blobUrl = await fetchAudioBlobUrl(checkData.url);
-      blobUrlCache.set(`${baseKey}:full`, blobUrl);
-      return {
-        status: VideoTranslationStatus.FINISHED,
-        translated: true,
-        url: blobUrl,
-        translationId: checkData.translationId || `uk-${target}-full`,
+  if (!isGenericFeedUrl) {
+    try {
+      const checkRes = await GM_fetch(
+        `${UK_BACKEND_URL}/translate?videoId=${encodeURIComponent(target)}&voice=${encodeURIComponent(voice)}${normalizedFrom}${skipParam}&checkCache=1`,
+        { method: "GET", timeout: 15000 },
+      );
+      const checkData = (await checkRes.json()) as {
+        translated?: boolean;
+        url?: string;
+        translationId?: string;
       };
+      if (checkData?.translated && checkData.url) {
+        const blobUrl = await fetchAudioBlobUrl(checkData.url);
+        blobUrlCache.set(`${baseKey}:full`, blobUrl);
+        return {
+          status: VideoTranslationStatus.FINISHED,
+          translated: true,
+          url: blobUrl,
+          translationId: checkData.translationId || `uk-${target}-full`,
+        };
+      }
+    } catch {
+      // proceed to full translate request
     }
-  } catch {
-    // proceed to full translate request
   }
 
   // fetch captions from user's home IP so YouTube never blocks the Oracle server
