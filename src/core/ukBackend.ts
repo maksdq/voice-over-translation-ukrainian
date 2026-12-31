@@ -383,14 +383,23 @@ function resolveUniquePostUrl(videoEl: HTMLVideoElement | undefined, fallbackUrl
     return fallbackUrl;
   }
 
-  // walk up from <video> to find the closest post/reel link so scrolling /reels/ or feed never collides
+  // 1. trust the current URL bar if it already contains a specific reel/post shortcode
+  const pathMatch = window.location.pathname.match(/\/(?:reels?|p|post)\/([A-Za-z0-9_-]{5,})/i);
+  if (pathMatch) {
+    return `${window.location.origin}${window.location.pathname.replace(/\/+$/, "")}/`;
+  }
+
+  // 2. walk up ONLY while the ancestor contains a SINGLE reel/post link (never bleed into a neighbor in the feed!)
   const linkSelector = isInsta ? 'a[href*="/reel/"], a[href*="/p/"]' : 'a[href*="/post/"]';
   let node: HTMLElement | null = videoEl.parentElement;
   for (let depth = 0; depth < 14 && node; depth++) {
-    const link = node.querySelector<HTMLAnchorElement>(linkSelector);
-    if (link?.href) {
+    const links = node.querySelectorAll<HTMLAnchorElement>(linkSelector);
+    if (links.length > 1) {
+      break;
+    }
+    if (links.length === 1 && links[0].href) {
       try {
-        const u = new URL(link.href, window.location.origin);
+        const u = new URL(links[0].href, window.location.origin);
         u.search = "";
         u.hash = "";
         return u.toString();

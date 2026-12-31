@@ -7,7 +7,7 @@
 // @name:ru        [VOT] - Закадровый перевод видео
 // @name:zh        [VOT] - 配音翻译
 // @namespace      vot
-// @version        1.12.31
+// @version        1.12.32
 // @author         Toil, SashaXser, MrSoczekXD, mynovelhost, sodapng
 // @description    Fork of voice-over-translation with Ukrainian Edge TTS backend (Ostap / Polina)
 // @description:de Sieh dir Videos in anderen Sprachen mit Voice-over-Übersetzung und Untertiteln in jedem Browser an
@@ -288,7 +288,7 @@
 // @grant          GM.xmlHttpRequest
 // @grant          window.focus
 // ==/UserScript==
-(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"4e547a8b-13c0-4ef3-9afb-1535236f69e4",l:291}}}catch(e){}})();
+(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"f2d43b69-46c7-4416-bb75-8cb1692b96b1",l:291}}}catch(e){}})();
 
 var vot = (function(exports) {
 	Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
@@ -11600,7 +11600,7 @@ var vot = (function(exports) {
 	}
 	function getRuntimeInfo() {
 		return {
-			version: "1.12.31",
+			version: "1.12.32",
 			environment: "master",
 			env: getEnvironmentInfo$1(),
 			debugIds: readDebugIdRegistry()
@@ -11611,7 +11611,7 @@ var vot = (function(exports) {
 			method: "POST",
 			headers: {
 				"Content-Type": "application/x-sentry-envelope",
-				"X-Sentry-Auth": buildAuthHeader("1.12.31")
+				"X-Sentry-Auth": buildAuthHeader("1.12.32")
 			},
 			body: buildEnvelope(event),
 			forceGmXhr: true,
@@ -12127,7 +12127,7 @@ var vot = (function(exports) {
 		return buildVersion || scriptVersion || "unknown";
 	}
 	function getRuntimeLocaleVersion() {
-		return resolveRuntimeLocaleVersion(String("1.12.31"), String(getGMInfo()?.script?.version || ""));
+		return resolveRuntimeLocaleVersion(String("1.12.32"), String(getGMInfo()?.script?.version || ""));
 	}
 	var LocalizationProvider = class {
 		lang;
@@ -33964,12 +33964,14 @@ var vot = (function(exports) {
 		const isInsta = /(^|\.)instagram\.com$/i.test(host);
 		const isThreads = /(^|\.)(threads\.net|threads\.com)$/i.test(host);
 		if (!videoEl || !isInsta && !isThreads) return fallbackUrl;
+		if (window.location.pathname.match(/\/(?:reels?|p|post)\/([A-Za-z0-9_-]{5,})/i)) return `${window.location.origin}${window.location.pathname.replace(/\/+$/, "")}/`;
 		const linkSelector = isInsta ? "a[href*=\"/reel/\"], a[href*=\"/p/\"]" : "a[href*=\"/post/\"]";
 		let node = videoEl.parentElement;
 		for (let depth = 0; depth < 14 && node; depth++) {
-			const link = node.querySelector(linkSelector);
-			if (link?.href) try {
-				const u = new URL(link.href, window.location.origin);
+			const links = node.querySelectorAll(linkSelector);
+			if (links.length > 1) break;
+			if (links.length === 1 && links[0].href) try {
+				const u = new URL(links[0].href, window.location.origin);
 				u.search = "";
 				u.hash = "";
 				return u.toString();
@@ -44283,7 +44285,7 @@ var vot = (function(exports) {
 	function createDefaultUpdaterInfo() {
 		return {
 			checkedAt: 0,
-			remoteVersion: "1.12.31"
+			remoteVersion: "1.12.32"
 		};
 	}
 	var [updaterInfo, setUpdaterInfo] = createStore(createDefaultUpdaterInfo());
@@ -44299,7 +44301,7 @@ var vot = (function(exports) {
 	function canCheckUpdate() {
 		return Date.now() - updaterInfo.checkedAt >= UPDATE_CHECK_INTERVAL;
 	}
-	var getAvailableUpdate = (version) => compareVersions(version, "1.12.31") > 0 ? version : false;
+	var getAvailableUpdate = (version) => compareVersions(version, "1.12.32") > 0 ? version : false;
 	async function checkUpdate() {
 		if (!canCheckUpdate()) return getAvailableUpdate(updaterInfo.remoteVersion);
 		let remoteVersion;
@@ -50264,4 +50266,4 @@ var vot = (function(exports) {
 	exports.bootstrapContentScript = bootstrapContentScript;
 	return exports;
 })({});
-//# debugId=4e547a8b-13c0-4ef3-9afb-1535236f69e4
+//# debugId=f2d43b69-46c7-4416-bb75-8cb1692b96b1
