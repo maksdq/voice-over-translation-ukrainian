@@ -32,10 +32,10 @@ CACHE_DIR.mkdir(parents=True, exist_ok=True)
 LOW_RAM = os.environ.get("LOW_RAM", "0").strip().lower() in {"1", "true", "yes"}
 DISABLE_SERVER_YTDLP = os.environ.get("DISABLE_SERVER_YTDLP", "0").strip().lower() in {"1", "true", "yes"}
 FFMPEG_WORKERS = int(os.environ.get("FFMPEG_WORKERS", "2" if LOW_RAM else "6"))
-TTS_CONCURRENCY = int(os.environ.get("TTS_CONCURRENCY", "6" if LOW_RAM else "10"))
+TTS_CONCURRENCY = int(os.environ.get("TTS_CONCURRENCY", "10"))
 MAX_CONCURRENT_JOBS = int(os.environ.get("MAX_CONCURRENT_JOBS", "1" if LOW_RAM else "3"))
-# separate semaphore so heavy background full/polina builds never block a new video's fast preview!
-PREVIEW_SEMAPHORE = asyncio.Semaphore(max(1, MAX_CONCURRENT_JOBS))
+# previews are lightweight and I/O-bound: allow 3 concurrent previews so users never block each other
+PREVIEW_SEMAPHORE = asyncio.Semaphore(int(os.environ.get("MAX_CONCURRENT_PREVIEWS", "3")))
 BUILD_SEMAPHORE = asyncio.Semaphore(MAX_CONCURRENT_JOBS)
 
 
@@ -880,6 +880,38 @@ def load_raw_client_segments(video_id: str, max_dur: float | None) -> tuple[list
         return None
 
 
+def _skip_cache_path(video_id: str) -> Path:
+    return CACHE_DIR / f"{video_id}_skip.json"
+
+
+def _load_skip_cache(video_id: str, skip_if_uk: bool) -> str | None:
+    p = _skip_cache_path(video_id)
+    if not p.exists():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if time.time() - float(data.get("ts") or 0) > 6 * 3600:
+            return None
+        if data.get("only_when_skip_uk") and not skip_if_uk:
+            return None
+        return str(data.get("message") or "У відео не знайдено мовлення")
+    except Exception:
+        return None
+
+
+def _save_skip_cache(video_id: str, message: str, only_when_skip_uk: bool = False) -> None:
+    try:
+        _skip_cache_path(video_id).write_text(
+            json.dumps(
+                {"message": message, "only_when_skip_uk": only_when_skip_uk, "ts": time.time()},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+
 def save_raw_client_segments(video_id: str, raw_segments: list[dict], src_lang: str) -> None:
     raw_path = CACHE_DIR / f"{video_id}_raw_full.json"
     raw_path.write_text(
@@ -950,10 +982,12 @@ async def _build_translation_mp3_unlocked(
                 else:
                     raise yt_err
         if not segments:
+            _save_skip_cache(video_id, "У відео не знайдено мовлення")
             raise FileNotFoundError("У відео не знайдено мовлення")
 
         if skip_if_uk and (src_lang or "").lower().split("-")[0] == "uk":
             print(f"[translate] Skipping {video_id}: source language is already uk")
+            _save_skip_cache(video_id, "Переклад вимкнено для українських відео", only_when_skip_uk=True)
             raise FileNotFoundError("Переклад вимкнено для українських відео")
 
         await asyncio.to_thread(translate_segments_sync, segments, src_lang)
@@ -1194,7 +1228,15 @@ async def handle_translate(request: web.Request) -> web.Response:
         )
 
     if check_cache:
+        skip_msg = _load_skip_cache(video_id, skip_if_uk)
+        if skip_msg:
+            return web.json_response({"translated": False, "cached": True, "message": skip_msg}, headers=CORS_HEADERS)
         return web.json_response({"translated": False, "cached": False}, headers=CORS_HEADERS)
+
+    # instant negative cache hit (stops repeated yt-dlp + Groq Whisper calls on silent / already-Ukrainian reels!)
+    skip_msg = _load_skip_cache(video_id, skip_if_uk)
+    if skip_msg:
+        return web.json_response({"translated": False, "status": 0, "message": skip_msg}, status=200, headers=CORS_HEADERS)
 
     try:
         target_dur = preview_dur if preview_dur else max_dur
