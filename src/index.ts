@@ -81,7 +81,16 @@ function findContainer(
   debug.log("findContainer", site, site.selector, video);
   if (!site.selector) {
     debug.log("findContainer without selector, using parentElement");
-    const parent = video.parentElement;
+    let parent = video.parentElement;
+    // on Instagram/Threads, mount one level higher so the panel sits above the transparent click-to-pause overlay
+    if (
+      parent?.parentElement &&
+      /(^|\.)(instagram\.com|threads\.net|threads\.com)$/i.test(
+        window.location.hostname,
+      )
+    ) {
+      parent = parent.parentElement;
+    }
     if (parent) {
       try {
         if (getComputedStyle(parent).position === "static") {
