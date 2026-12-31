@@ -81,10 +81,36 @@ function findContainer(
   debug.log("findContainer", site, site.selector, video);
   if (!site.selector) {
     debug.log("findContainer without selector, using parentElement");
-    return video.parentElement;
+    const parent = video.parentElement;
+    if (parent) {
+      try {
+        if (getComputedStyle(parent).position === "static") {
+          parent.style.position = "relative";
+        }
+      } catch {
+        // ignore style access issues
+      }
+    }
+    return parent;
   }
 
   const matched = findConnectedContainerBySelector(video, site.selector);
+
+  // ensure Reddit/Instagram/Threads containers establish a positioning context so the pill sits over the video
+  if (
+    matched &&
+    /(^|\.)(instagram\.com|threads\.net|threads\.com|reddit\.com)$/i.test(
+      window.location.hostname,
+    )
+  ) {
+    try {
+      if (getComputedStyle(matched).position === "static") {
+        matched.style.position = "relative";
+      }
+    } catch {
+      // ignore style access issues
+    }
+  }
 
   if (site.shadowRoot) {
     debug.log("findContainer with site.shadowRoot", matched);
@@ -105,6 +131,16 @@ async function main(): Promise<void> {
     origin: globalThis.location.origin,
     authOrigin: YANDEX_AUTH_ORIGIN,
   });
+
+  // FIX: Keep Reddit overlay anchored to the video container instead of the whole post card
+  if (/(^|\.)reddit\.com$/i.test(globalThis.location.hostname)) {
+    GM_addStyle(`
+        shreddit-player,
+        div[slot="post-media-container"] {
+            position: relative !important;
+        }
+    `);
+  }
 
   // FIX: Drive video player UI from blocking pointer events
   if (globalThis.location.hostname === "drive.google.com") {
