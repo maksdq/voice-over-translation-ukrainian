@@ -58,6 +58,11 @@ export class OverlayController {
   private readonly intervalIdleChecker: IntervalIdleChecker;
   private readonly globalPortal?: HTMLElement;
   private overlayMount?: ShadowMount;
+  private cleanupFloatingSync?: () => void;
+  private readonly useFloatingBodyMount =
+    /(^|\.)(instagram\.com|threads\.net|threads\.com)$/i.test(
+      globalThis.location.hostname || "",
+    );
   overlayViewControls?: OverlayViewControls;
   private disposeOverlay?: () => void;
 
@@ -138,7 +143,7 @@ export class OverlayController {
       return this;
     }
 
-    if (prevRoot !== nextRoot && this.overlayMount) {
+    if (prevRoot !== nextRoot && this.overlayMount && !this.useFloatingBodyMount) {
       reparentShadowMount(this.overlayMount, nextRoot);
     }
     this.setupResizeObserver();
@@ -192,15 +197,30 @@ export class OverlayController {
     }
 
     this.initialized = true;
+    const mountParent =
+      this.useFloatingBodyMount && document.body
+        ? document.body
+        : this.mount.root;
     this.overlayMount = createShadowMount({
-      parent: this.mount.root,
+      parent: mountParent,
       rootClasses: ["vot-overlay-root"],
-      hostStyles: {
-        position: "absolute",
-        inset: "0",
-        display: "block",
-        "pointer-events": "none",
-      },
+      hostStyles: this.useFloatingBodyMount
+        ? {
+            position: "fixed",
+            left: "0px",
+            top: "0px",
+            width: "0px",
+            height: "0px",
+            display: "none",
+            "pointer-events": "none",
+            "z-index": "2147483640",
+          }
+        : {
+            position: "absolute",
+            inset: "0",
+            display: "block",
+            "pointer-events": "none",
+          },
       rootStyles: {
         position: "relative",
         display: "block",
@@ -209,6 +229,9 @@ export class OverlayController {
         "pointer-events": "none",
       },
     });
+    if (this.useFloatingBodyMount) {
+      this.setupFloatingSync();
+    }
 
     // #region VOT Button
     const videoVolume = this.videoHandler
@@ -461,6 +484,8 @@ export class OverlayController {
   }
 
   private doReleaseUI(): void {
+    this.cleanupFloatingSync?.();
+    this.cleanupFloatingSync = undefined;
     this.resizeObserver?.disconnect();
     this.resizeObserver = undefined;
     this.disposeOverlay?.();
@@ -520,5 +545,56 @@ export class OverlayController {
       this.resizeObserver.observe(video);
     }
     syncContainerSize();
+  }
+
+  private setupFloatingSync(): void {
+    this.cleanupFloatingSync?.();
+    const host = this.overlayMount?.host;
+    const video = this.videoHandler?.video;
+    if (!host || !video) {
+      return;
+    }
+
+    const syncRect = () => {
+      if (!video.isConnected || !host.isConnected) {
+        host.style.display = "none";
+        return;
+      }
+      const rect = video.getBoundingClientRect();
+      const vw = globalThis.innerWidth || document.documentElement.clientWidth;
+      const vh =
+        globalThis.innerHeight || document.documentElement.clientHeight;
+      const centerX = rect.left + rect.width / 2;
+      const centerY = rect.top + rect.height / 2;
+      const isVisible =
+        rect.width >= 120 &&
+        rect.height >= 120 &&
+        centerX > 0 &&
+        centerX < vw &&
+        centerY > 0 &&
+        centerY < vh;
+
+      if (!isVisible) {
+        host.style.display = "none";
+        return;
+      }
+
+      host.style.display = "block";
+      host.style.left = `${rect.left}px`;
+      host.style.top = `${rect.top}px`;
+      host.style.width = `${rect.width}px`;
+      host.style.height = `${rect.height}px`;
+    };
+
+    syncRect();
+    const intervalId = globalThis.setInterval(syncRect, 200);
+    globalThis.addEventListener("scroll", syncRect, true);
+    globalThis.addEventListener("resize", syncRect);
+
+    this.cleanupFloatingSync = () => {
+      globalThis.clearInterval(intervalId);
+      globalThis.removeEventListener("scroll", syncRect, true);
+      globalThis.removeEventListener("resize", syncRect);
+    };
   }
 }

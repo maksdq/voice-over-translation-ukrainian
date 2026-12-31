@@ -7,7 +7,7 @@
 // @name:ru        [VOT] - Закадровый перевод видео
 // @name:zh        [VOT] - 配音翻译
 // @namespace      vot
-// @version        1.12.36
+// @version        1.12.37
 // @author         Toil, SashaXser, MrSoczekXD, mynovelhost, sodapng
 // @description    Fork of voice-over-translation with Ukrainian Edge TTS backend (Ostap / Polina)
 // @description:de Sieh dir Videos in anderen Sprachen mit Voice-over-Übersetzung und Untertiteln in jedem Browser an
@@ -288,7 +288,7 @@
 // @grant          GM.xmlHttpRequest
 // @grant          window.focus
 // ==/UserScript==
-(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"fb68b8ca-0f9c-4f62-a381-66fa1d1e0c91",l:291}}}catch(e){}})();
+(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"991def83-49d4-45e8-9cec-8f9943ed94f0",l:291}}}catch(e){}})();
 
 var vot = (function(exports) {
 	Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
@@ -11600,7 +11600,7 @@ var vot = (function(exports) {
 	}
 	function getRuntimeInfo() {
 		return {
-			version: "1.12.36",
+			version: "1.12.37",
 			environment: "master",
 			env: getEnvironmentInfo$1(),
 			debugIds: readDebugIdRegistry()
@@ -11611,7 +11611,7 @@ var vot = (function(exports) {
 			method: "POST",
 			headers: {
 				"Content-Type": "application/x-sentry-envelope",
-				"X-Sentry-Auth": buildAuthHeader("1.12.36")
+				"X-Sentry-Auth": buildAuthHeader("1.12.37")
 			},
 			body: buildEnvelope(event),
 			forceGmXhr: true,
@@ -12127,7 +12127,7 @@ var vot = (function(exports) {
 		return buildVersion || scriptVersion || "unknown";
 	}
 	function getRuntimeLocaleVersion() {
-		return resolveRuntimeLocaleVersion(String("1.12.36"), String(getGMInfo()?.script?.version || ""));
+		return resolveRuntimeLocaleVersion(String("1.12.37"), String(getGMInfo()?.script?.version || ""));
 	}
 	var LocalizationProvider = class {
 		lang;
@@ -38497,6 +38497,17 @@ var vot = (function(exports) {
 		});
 		shadowRoot.append(root);
 		parent.append(host);
+		if (/(^|\.)(instagram\.com|threads\.net|threads\.com|reddit\.com)$/i.test(globalThis.location.hostname || "")) for (const evtName of [
+			"pointerdown",
+			"pointerup",
+			"mousedown",
+			"mouseup",
+			"click",
+			"touchstart",
+			"touchend"
+		]) host.addEventListener(evtName, (e) => {
+			e.stopPropagation();
+		}, false);
 		return {
 			host,
 			root,
@@ -44022,6 +44033,8 @@ var vot = (function(exports) {
 		intervalIdleChecker;
 		globalPortal;
 		overlayMount;
+		cleanupFloatingSync;
+		useFloatingBodyMount = /(^|\.)(instagram\.com|threads\.net|threads\.com)$/i.test(globalThis.location.hostname || "");
 		overlayViewControls;
 		disposeOverlay;
 		events = {
@@ -44056,7 +44069,7 @@ var vot = (function(exports) {
 			const nextRoot = nextMount.root;
 			this.mount = nextMount;
 			if (!this.isInitialized()) return this;
-			if (prevRoot !== nextRoot && this.overlayMount) reparentShadowMount(this.overlayMount, nextRoot);
+			if (prevRoot !== nextRoot && this.overlayMount && !this.useFloatingBodyMount) reparentShadowMount(this.overlayMount, nextRoot);
 			this.setupResizeObserver();
 			return this;
 		}
@@ -44086,10 +44099,20 @@ var vot = (function(exports) {
 		initUI() {
 			if (this.isInitialized()) throw new Error("[VOT] OverlayController is already initialized");
 			this.initialized = true;
+			const mountParent = this.useFloatingBodyMount && document.body ? document.body : this.mount.root;
 			this.overlayMount = createShadowMount({
-				parent: this.mount.root,
+				parent: mountParent,
 				rootClasses: ["vot-overlay-root"],
-				hostStyles: {
+				hostStyles: this.useFloatingBodyMount ? {
+					position: "fixed",
+					left: "0px",
+					top: "0px",
+					width: "0px",
+					height: "0px",
+					display: "none",
+					"pointer-events": "none",
+					"z-index": "2147483640"
+				} : {
 					position: "absolute",
 					inset: "0",
 					display: "block",
@@ -44103,6 +44126,7 @@ var vot = (function(exports) {
 					"pointer-events": "none"
 				}
 			});
+			if (this.useFloatingBodyMount) this.setupFloatingSync();
 			const videoVolume = this.videoHandler ? this.videoHandler.getVideoVolume() * 100 : 100;
 			this.disposeOverlay = render(() => OverlayView({
 				controlsRef: (controls) => {
@@ -44240,6 +44264,8 @@ var vot = (function(exports) {
 			return this;
 		}
 		doReleaseUI() {
+			this.cleanupFloatingSync?.();
+			this.cleanupFloatingSync = void 0;
 			this.resizeObserver?.disconnect();
 			this.resizeObserver = void 0;
 			this.disposeOverlay?.();
@@ -44276,6 +44302,41 @@ var vot = (function(exports) {
 			if (video && video !== target) this.resizeObserver.observe(video);
 			syncContainerSize();
 		}
+		setupFloatingSync() {
+			this.cleanupFloatingSync?.();
+			const host = this.overlayMount?.host;
+			const video = this.videoHandler?.video;
+			if (!host || !video) return;
+			const syncRect = () => {
+				if (!video.isConnected || !host.isConnected) {
+					host.style.display = "none";
+					return;
+				}
+				const rect = video.getBoundingClientRect();
+				const vw = globalThis.innerWidth || document.documentElement.clientWidth;
+				const vh = globalThis.innerHeight || document.documentElement.clientHeight;
+				const centerX = rect.left + rect.width / 2;
+				const centerY = rect.top + rect.height / 2;
+				if (!(rect.width >= 120 && rect.height >= 120 && centerX > 0 && centerX < vw && centerY > 0 && centerY < vh)) {
+					host.style.display = "none";
+					return;
+				}
+				host.style.display = "block";
+				host.style.left = `${rect.left}px`;
+				host.style.top = `${rect.top}px`;
+				host.style.width = `${rect.width}px`;
+				host.style.height = `${rect.height}px`;
+			};
+			syncRect();
+			const intervalId = globalThis.setInterval(syncRect, 200);
+			globalThis.addEventListener("scroll", syncRect, true);
+			globalThis.addEventListener("resize", syncRect);
+			this.cleanupFloatingSync = () => {
+				globalThis.clearInterval(intervalId);
+				globalThis.removeEventListener("scroll", syncRect, true);
+				globalThis.removeEventListener("resize", syncRect);
+			};
+		}
 	};
 	// src/modules/updater/const.ts
 	var LATEST_RELEASE_URL = `${repositoryUrl}/releases/latest`;
@@ -44285,7 +44346,7 @@ var vot = (function(exports) {
 	function createDefaultUpdaterInfo() {
 		return {
 			checkedAt: 0,
-			remoteVersion: "1.12.36"
+			remoteVersion: "1.12.37"
 		};
 	}
 	var [updaterInfo, setUpdaterInfo] = createStore(createDefaultUpdaterInfo());
@@ -44301,7 +44362,7 @@ var vot = (function(exports) {
 	function canCheckUpdate() {
 		return Date.now() - updaterInfo.checkedAt >= UPDATE_CHECK_INTERVAL;
 	}
-	var getAvailableUpdate = (version) => compareVersions(version, "1.12.36") > 0 ? version : false;
+	var getAvailableUpdate = (version) => compareVersions(version, "1.12.37") > 0 ? version : false;
 	async function checkUpdate() {
 		if (!canCheckUpdate()) return getAvailableUpdate(updaterInfo.remoteVersion);
 		let remoteVersion;
@@ -50222,29 +50283,15 @@ var vot = (function(exports) {
 			origin: globalThis.location.origin,
 			authOrigin: YANDEX_AUTH_ORIGIN
 		});
-		if (/(^|\.)(instagram\.com|threads\.net|threads\.com|reddit\.com)$/i.test(globalThis.location.hostname)) {
-			GM_addStyle(`
+		if (/(^|\.)(instagram\.com|threads\.net|threads\.com|reddit\.com)$/i.test(globalThis.location.hostname)) GM_addStyle(`
         shreddit-player,
         div[slot="post-media-container"] {
             position: relative !important;
         }
         vot-shadow-host {
             z-index: 2147483640 !important;
-            pointer-events: auto !important;
         }
     `);
-			for (const evtName of [
-				"pointerdown",
-				"pointerup",
-				"mousedown",
-				"mouseup",
-				"click",
-				"touchstart",
-				"touchend"
-			]) document.addEventListener(evtName, (e) => {
-				if ((typeof e.composedPath === "function" ? e.composedPath() : []).some((el) => el instanceof Element && el.tagName.toLowerCase() === "vot-shadow-host")) e.stopPropagation();
-			}, false);
-		}
 		if (globalThis.location.hostname === "drive.google.com") GM_addStyle(`
         section[data-fullscreen-control-supported="true"] {
             pointer-events: none !important;
@@ -50295,4 +50342,4 @@ var vot = (function(exports) {
 	exports.bootstrapContentScript = bootstrapContentScript;
 	return exports;
 })({});
-//# debugId=fb68b8ca-0f9c-4f62-a381-66fa1d1e0c91
+//# debugId=991def83-49d4-45e8-9cec-8f9943ed94f0

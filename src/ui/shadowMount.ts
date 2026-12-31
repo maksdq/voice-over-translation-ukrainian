@@ -144,6 +144,31 @@ export function createShadowMount({
 
   parent.append(host);
 
+  // Stop clicks/pointers inside VOT UI from bubbling out to site players (Instagram Reels / Threads / Reddit pause overlays)
+  if (
+    /(^|\.)(instagram\.com|threads\.net|threads\.com|reddit\.com)$/i.test(
+      globalThis.location.hostname || "",
+    )
+  ) {
+    for (const evtName of [
+      "pointerdown",
+      "pointerup",
+      "mousedown",
+      "mouseup",
+      "click",
+      "touchstart",
+      "touchend",
+    ]) {
+      host.addEventListener(
+        evtName,
+        (e) => {
+          e.stopPropagation();
+        },
+        false,
+      );
+    }
+  }
+
   return {
     host,
     root,
