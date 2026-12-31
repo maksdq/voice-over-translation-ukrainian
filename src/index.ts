@@ -132,14 +132,37 @@ async function main(): Promise<void> {
     authOrigin: YANDEX_AUTH_ORIGIN,
   });
 
-  // FIX: Keep Reddit overlay anchored to the video container instead of the whole post card
-  if (/(^|\.)reddit\.com$/i.test(globalThis.location.hostname)) {
+  // FIX: Keep Meta/Reddit overlay above click-to-pause layers and stop clicks from pausing the Reel/video
+  if (/(^|\.)(instagram\.com|threads\.net|threads\.com|reddit\.com)$/i.test(globalThis.location.hostname)) {
     GM_addStyle(`
         shreddit-player,
         div[slot="post-media-container"] {
             position: relative !important;
         }
+        vot-shadow-host {
+            position: relative !important;
+            z-index: 2147483640 !important;
+            pointer-events: auto !important;
+        }
     `);
+    for (const evtName of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "touchstart", "touchend"]) {
+      document.addEventListener(
+        evtName,
+        (e) => {
+          const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+          if (
+            path.some(
+              (el) =>
+                el instanceof Element &&
+                el.tagName.toLowerCase() === "vot-shadow-host",
+            )
+          ) {
+            e.stopPropagation();
+          }
+        },
+        false,
+      );
+    }
   }
 
   // FIX: Drive video player UI from blocking pointer events

@@ -7,7 +7,7 @@
 // @name:ru        [VOT] - Закадровый перевод видео
 // @name:zh        [VOT] - 配音翻译
 // @namespace      vot
-// @version        1.12.32
+// @version        1.12.33
 // @author         Toil, SashaXser, MrSoczekXD, mynovelhost, sodapng
 // @description    Fork of voice-over-translation with Ukrainian Edge TTS backend (Ostap / Polina)
 // @description:de Sieh dir Videos in anderen Sprachen mit Voice-over-Übersetzung und Untertiteln in jedem Browser an
@@ -288,7 +288,7 @@
 // @grant          GM.xmlHttpRequest
 // @grant          window.focus
 // ==/UserScript==
-(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"f2d43b69-46c7-4416-bb75-8cb1692b96b1",l:291}}}catch(e){}})();
+(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"bad05d4e-6863-4286-abc7-85b73775f02f",l:291}}}catch(e){}})();
 
 var vot = (function(exports) {
 	Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
@@ -11600,7 +11600,7 @@ var vot = (function(exports) {
 	}
 	function getRuntimeInfo() {
 		return {
-			version: "1.12.32",
+			version: "1.12.33",
 			environment: "master",
 			env: getEnvironmentInfo$1(),
 			debugIds: readDebugIdRegistry()
@@ -11611,7 +11611,7 @@ var vot = (function(exports) {
 			method: "POST",
 			headers: {
 				"Content-Type": "application/x-sentry-envelope",
-				"X-Sentry-Auth": buildAuthHeader("1.12.32")
+				"X-Sentry-Auth": buildAuthHeader("1.12.33")
 			},
 			body: buildEnvelope(event),
 			forceGmXhr: true,
@@ -12127,7 +12127,7 @@ var vot = (function(exports) {
 		return buildVersion || scriptVersion || "unknown";
 	}
 	function getRuntimeLocaleVersion() {
-		return resolveRuntimeLocaleVersion(String("1.12.32"), String(getGMInfo()?.script?.version || ""));
+		return resolveRuntimeLocaleVersion(String("1.12.33"), String(getGMInfo()?.script?.version || ""));
 	}
 	var LocalizationProvider = class {
 		lang;
@@ -44285,7 +44285,7 @@ var vot = (function(exports) {
 	function createDefaultUpdaterInfo() {
 		return {
 			checkedAt: 0,
-			remoteVersion: "1.12.32"
+			remoteVersion: "1.12.33"
 		};
 	}
 	var [updaterInfo, setUpdaterInfo] = createStore(createDefaultUpdaterInfo());
@@ -44301,7 +44301,7 @@ var vot = (function(exports) {
 	function canCheckUpdate() {
 		return Date.now() - updaterInfo.checkedAt >= UPDATE_CHECK_INTERVAL;
 	}
-	var getAvailableUpdate = (version) => compareVersions(version, "1.12.32") > 0 ? version : false;
+	var getAvailableUpdate = (version) => compareVersions(version, "1.12.33") > 0 ? version : false;
 	async function checkUpdate() {
 		if (!canCheckUpdate()) return getAvailableUpdate(updaterInfo.remoteVersion);
 		let remoteVersion;
@@ -50210,12 +50210,30 @@ var vot = (function(exports) {
 			origin: globalThis.location.origin,
 			authOrigin: YANDEX_AUTH_ORIGIN
 		});
-		if (/(^|\.)reddit\.com$/i.test(globalThis.location.hostname)) GM_addStyle(`
+		if (/(^|\.)(instagram\.com|threads\.net|threads\.com|reddit\.com)$/i.test(globalThis.location.hostname)) {
+			GM_addStyle(`
         shreddit-player,
         div[slot="post-media-container"] {
             position: relative !important;
         }
+        vot-shadow-host {
+            position: relative !important;
+            z-index: 2147483640 !important;
+            pointer-events: auto !important;
+        }
     `);
+			for (const evtName of [
+				"pointerdown",
+				"pointerup",
+				"mousedown",
+				"mouseup",
+				"click",
+				"touchstart",
+				"touchend"
+			]) document.addEventListener(evtName, (e) => {
+				if ((typeof e.composedPath === "function" ? e.composedPath() : []).some((el) => el instanceof Element && el.tagName.toLowerCase() === "vot-shadow-host")) e.stopPropagation();
+			}, false);
+		}
 		if (globalThis.location.hostname === "drive.google.com") GM_addStyle(`
         section[data-fullscreen-control-supported="true"] {
             pointer-events: none !important;
@@ -50266,4 +50284,4 @@ var vot = (function(exports) {
 	exports.bootstrapContentScript = bootstrapContentScript;
 	return exports;
 })({});
-//# debugId=f2d43b69-46c7-4416-bb75-8cb1692b96b1
+//# debugId=bad05d4e-6863-4286-abc7-85b73775f02f
