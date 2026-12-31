@@ -46,15 +46,19 @@ function logBootstrap(
 function getServicesCached(): ServiceConf[] {
   if (!servicesCache) {
     const base = getService();
-    const isInstagram = /(^|\.)instagram\.com$/i.test(window.location.hostname);
-    if (isInstagram) {
+    const host = window.location.hostname;
+    const isMetaVideoSite = /(^|\.)(instagram\.com|threads\.net|threads\.com)$/i.test(host);
+    if (isMetaVideoSite) {
+      // selector must be empty so overlay mounts inside video.parentElement (not inside <video>!)
+      // rawResult prevents getVideoData from doubling service.url + href
       servicesCache = [
         ...base,
         {
           host: "custom" as ServiceConf["host"],
-          url: "https://www.instagram.com/",
-          match: /^https?:\/\/(?:www\.)?instagram\.com\//i,
-          selector: "video",
+          url: `${window.location.origin}/`,
+          match: /^https?:\/\/(?:www\.)?(?:instagram\.com|threads\.net|threads\.com)\//i,
+          selector: "",
+          rawResult: true,
         } as ServiceConf,
       ];
     } else {
