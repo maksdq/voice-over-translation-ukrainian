@@ -7,7 +7,7 @@
 // @name:ru        [VOT] - Закадровый перевод видео
 // @name:zh        [VOT] - 配音翻译
 // @namespace      vot
-// @version        1.12.25
+// @version        1.12.26
 // @author         Toil, SashaXser, MrSoczekXD, mynovelhost, sodapng
 // @description    Fork of voice-over-translation with Ukrainian Edge TTS backend (Ostap / Polina)
 // @description:de Sieh dir Videos in anderen Sprachen mit Voice-over-Übersetzung und Untertiteln in jedem Browser an
@@ -187,6 +187,7 @@
 // @match          *://bsky.app/*
 // @match          *://dai.ly/*
 // @match          *://*.ted.com/*
+// @match          *://*.instagram.com/*
 // @match          *://*/*.mp4*
 // @match          *://*/*.webm*
 // @match          *://*.yewtu.be/*
@@ -285,7 +286,7 @@
 // @grant          GM.xmlHttpRequest
 // @grant          window.focus
 // ==/UserScript==
-(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"d9a4dbda-54ba-46c2-bea1-9bb3055f995c",l:288}}}catch(e){}})();
+(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"d866eafb-77b3-45b3-80c9-7cd6f4f84d04",l:289}}}catch(e){}})();
 
 var vot = (function(exports) {
 	Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
@@ -11597,7 +11598,7 @@ var vot = (function(exports) {
 	}
 	function getRuntimeInfo() {
 		return {
-			version: "1.12.25",
+			version: "1.12.26",
 			environment: "master",
 			env: getEnvironmentInfo$1(),
 			debugIds: readDebugIdRegistry()
@@ -11608,7 +11609,7 @@ var vot = (function(exports) {
 			method: "POST",
 			headers: {
 				"Content-Type": "application/x-sentry-envelope",
-				"X-Sentry-Auth": buildAuthHeader("1.12.25")
+				"X-Sentry-Auth": buildAuthHeader("1.12.26")
 			},
 			body: buildEnvelope(event),
 			forceGmXhr: true,
@@ -12124,7 +12125,7 @@ var vot = (function(exports) {
 		return buildVersion || scriptVersion || "unknown";
 	}
 	function getRuntimeLocaleVersion() {
-		return resolveRuntimeLocaleVersion(String("1.12.25"), String(getGMInfo()?.script?.version || ""));
+		return resolveRuntimeLocaleVersion(String("1.12.26"), String(getGMInfo()?.script?.version || ""));
 	}
 	var LocalizationProvider = class {
 		lang;
@@ -44259,7 +44260,7 @@ var vot = (function(exports) {
 	function createDefaultUpdaterInfo() {
 		return {
 			checkedAt: 0,
-			remoteVersion: "1.12.25"
+			remoteVersion: "1.12.26"
 		};
 	}
 	var [updaterInfo, setUpdaterInfo] = createStore(createDefaultUpdaterInfo());
@@ -44275,7 +44276,7 @@ var vot = (function(exports) {
 	function canCheckUpdate() {
 		return Date.now() - updaterInfo.checkedAt >= UPDATE_CHECK_INTERVAL;
 	}
-	var getAvailableUpdate = (version) => compareVersions(version, "1.12.25") > 0 ? version : false;
+	var getAvailableUpdate = (version) => compareVersions(version, "1.12.26") > 0 ? version : false;
 	async function checkUpdate() {
 		if (!canCheckUpdate()) return getAvailableUpdate(updaterInfo.remoteVersion);
 		let remoteVersion;
@@ -50145,7 +50146,16 @@ var vot = (function(exports) {
 		debug.log(`[bootstrap][${ctx.frame}] ${message}`, payload);
 	}
 	function getServicesCached() {
-		servicesCache ??= getService();
+		if (!servicesCache) {
+			const base = getService();
+			if (/(^|\.)instagram\.com$/i.test(window.location.hostname)) servicesCache = [...base, {
+				host: "custom",
+				url: "https://www.instagram.com/",
+				match: /^https?:\/\/(?:www\.)?instagram\.com\//i,
+				selector: "video"
+			}];
+			else servicesCache = base;
+		}
 		return servicesCache;
 	}
 	function findContainer(site, video) {
@@ -50216,4 +50226,4 @@ var vot = (function(exports) {
 	exports.bootstrapContentScript = bootstrapContentScript;
 	return exports;
 })({});
-//# debugId=d9a4dbda-54ba-46c2-bea1-9bb3055f995c
+//# debugId=d866eafb-77b3-45b3-80c9-7cd6f4f84d04

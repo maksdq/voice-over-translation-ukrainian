@@ -44,7 +44,23 @@ function logBootstrap(
 }
 
 function getServicesCached(): ServiceConf[] {
-  servicesCache ??= getService();
+  if (!servicesCache) {
+    const base = getService();
+    const isInstagram = /(^|\.)instagram\.com$/i.test(window.location.hostname);
+    if (isInstagram) {
+      servicesCache = [
+        ...base,
+        {
+          host: "custom" as ServiceConf["host"],
+          url: "https://www.instagram.com/",
+          match: /^https?:\/\/(?:www\.)?instagram\.com\//i,
+          selector: "video",
+        } as ServiceConf,
+      ];
+    } else {
+      servicesCache = base;
+    }
+  }
   return servicesCache;
 }
 
