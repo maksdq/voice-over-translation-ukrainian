@@ -1,7 +1,7 @@
 {
   "name": "[VOT-UK] - Voice Over Translation",
   "description": "Fork of voice-over-translation with Ukrainian Edge TTS backend (Ostap / Polina)",
-  "version": "1.12.35",
+  "version": "1.12.36",
   "author": "Toil, SashaXser, MrSoczekXD, mynovelhost, sodapng",
   "namespace": "vot",
   "icon": "https://raw.githubusercontent.com/ilyhalight/voice-over-translation/master/src/public/icons/icon-128.png",

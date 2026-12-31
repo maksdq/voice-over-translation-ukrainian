@@ -82,14 +82,27 @@ function findContainer(
   if (!site.selector) {
     debug.log("findContainer without selector, using parentElement");
     let parent = video.parentElement;
-    // on Instagram/Threads, mount one level higher so the panel sits above the transparent click-to-pause overlay
+    // on Instagram/Threads, walk up to the outermost single-video Reel container so the panel sits ABOVE Instagram's click-to-pause overlay
     if (
-      parent?.parentElement &&
+      parent &&
       /(^|\.)(instagram\.com|threads\.net|threads\.com)$/i.test(
         window.location.hostname,
       )
     ) {
-      parent = parent.parentElement;
+      const vRect = video.getBoundingClientRect();
+      let candidate: HTMLElement | null = parent;
+      for (let i = 0; i < 6 && candidate?.parentElement; i++) {
+        const next: HTMLElement = candidate.parentElement;
+        if (next === document.body || next.querySelectorAll("video").length > 1) {
+          break;
+        }
+        const r = next.getBoundingClientRect();
+        if (vRect.height > 80 && r.height > vRect.height + 140) {
+          break;
+        }
+        candidate = next;
+      }
+      parent = candidate;
     }
     if (parent) {
       try {
