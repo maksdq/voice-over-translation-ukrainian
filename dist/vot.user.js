@@ -7,7 +7,7 @@
 // @name:ru        [VOT] - Закадровый перевод видео
 // @name:zh        [VOT] - 配音翻译
 // @namespace      vot
-// @version        1.12.33
+// @version        1.12.34
 // @author         Toil, SashaXser, MrSoczekXD, mynovelhost, sodapng
 // @description    Fork of voice-over-translation with Ukrainian Edge TTS backend (Ostap / Polina)
 // @description:de Sieh dir Videos in anderen Sprachen mit Voice-over-Übersetzung und Untertiteln in jedem Browser an
@@ -288,7 +288,7 @@
 // @grant          GM.xmlHttpRequest
 // @grant          window.focus
 // ==/UserScript==
-(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"bad05d4e-6863-4286-abc7-85b73775f02f",l:291}}}catch(e){}})();
+(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"7082f5d5-5052-4a73-9b0c-8b178147c022",l:291}}}catch(e){}})();
 
 var vot = (function(exports) {
 	Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
@@ -11600,7 +11600,7 @@ var vot = (function(exports) {
 	}
 	function getRuntimeInfo() {
 		return {
-			version: "1.12.33",
+			version: "1.12.34",
 			environment: "master",
 			env: getEnvironmentInfo$1(),
 			debugIds: readDebugIdRegistry()
@@ -11611,7 +11611,7 @@ var vot = (function(exports) {
 			method: "POST",
 			headers: {
 				"Content-Type": "application/x-sentry-envelope",
-				"X-Sentry-Auth": buildAuthHeader("1.12.33")
+				"X-Sentry-Auth": buildAuthHeader("1.12.34")
 			},
 			body: buildEnvelope(event),
 			forceGmXhr: true,
@@ -12127,7 +12127,7 @@ var vot = (function(exports) {
 		return buildVersion || scriptVersion || "unknown";
 	}
 	function getRuntimeLocaleVersion() {
-		return resolveRuntimeLocaleVersion(String("1.12.33"), String(getGMInfo()?.script?.version || ""));
+		return resolveRuntimeLocaleVersion(String("1.12.34"), String(getGMInfo()?.script?.version || ""));
 	}
 	var LocalizationProvider = class {
 		lang;
@@ -33988,7 +33988,7 @@ var vot = (function(exports) {
 		const target = isYt ? videoData.videoId : mediaId ? `${videoUrl}#${mediaId}` : videoEl?.currentSrc && !videoEl.currentSrc.startsWith("blob:") ? videoEl.currentSrc : videoUrl;
 		const isGenericFeedUrl = !isYt && /(?:instagram\.com\/reels?\/?$|instagram\.com\/?$|threads\.(?:net|com)\/(?:search|@[^/]+\/?)?$)/i.test(videoUrl.split("?")[0]);
 		const baseKey = `${target}${!isYt && videoEl?.currentSrc ? `#${videoEl.currentSrc}` : ""}:${voice}`;
-		const fullCached = blobUrlCache.get(`${baseKey}:full`);
+		const fullCached = !isGenericFeedUrl ? blobUrlCache.get(`${baseKey}:full`) : void 0;
 		if (fullCached) {
 			console.log("[VOT-UK] reusing cached FULL blob URL", baseKey);
 			return {
@@ -44285,7 +44285,7 @@ var vot = (function(exports) {
 	function createDefaultUpdaterInfo() {
 		return {
 			checkedAt: 0,
-			remoteVersion: "1.12.33"
+			remoteVersion: "1.12.34"
 		};
 	}
 	var [updaterInfo, setUpdaterInfo] = createStore(createDefaultUpdaterInfo());
@@ -44301,7 +44301,7 @@ var vot = (function(exports) {
 	function canCheckUpdate() {
 		return Date.now() - updaterInfo.checkedAt >= UPDATE_CHECK_INTERVAL;
 	}
-	var getAvailableUpdate = (version) => compareVersions(version, "1.12.33") > 0 ? version : false;
+	var getAvailableUpdate = (version) => compareVersions(version, "1.12.34") > 0 ? version : false;
 	async function checkUpdate() {
 		if (!canCheckUpdate()) return getAvailableUpdate(updaterInfo.remoteVersion);
 		let remoteVersion;
@@ -50217,7 +50217,6 @@ var vot = (function(exports) {
             position: relative !important;
         }
         vot-shadow-host {
-            position: relative !important;
             z-index: 2147483640 !important;
             pointer-events: auto !important;
         }
@@ -50284,4 +50283,4 @@ var vot = (function(exports) {
 	exports.bootstrapContentScript = bootstrapContentScript;
 	return exports;
 })({});
-//# debugId=bad05d4e-6863-4286-abc7-85b73775f02f
+//# debugId=7082f5d5-5052-4a73-9b0c-8b178147c022

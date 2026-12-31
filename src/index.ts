@@ -140,7 +140,6 @@ async function main(): Promise<void> {
             position: relative !important;
         }
         vot-shadow-host {
-            position: relative !important;
             z-index: 2147483640 !important;
             pointer-events: auto !important;
         }

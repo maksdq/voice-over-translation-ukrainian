@@ -439,7 +439,7 @@ export async function requestUkTranslation(
     );
   const localSrcHint = !isYt && videoEl?.currentSrc ? `#${videoEl.currentSrc}` : "";
   const baseKey = `${target}${localSrcHint}:${voice}`;
-  const fullCached = blobUrlCache.get(`${baseKey}:full`);
+  const fullCached = !isGenericFeedUrl ? blobUrlCache.get(`${baseKey}:full`) : undefined;
   if (fullCached) {
     console.log("[VOT-UK] reusing cached FULL blob URL", baseKey);
     return {
