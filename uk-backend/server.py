@@ -586,7 +586,7 @@ async def synthesize_clip(
     voice_name: str,
     out_path: Path,
     sem: asyncio.Semaphore,
-    rate: str = "+12%",
+    rate: str = "+0%",
 ) -> None:
     async with sem:
         communicate = edge_tts.Communicate(text=text, voice=voice_name, rate=rate)
@@ -629,27 +629,49 @@ def align_and_mix_sync(
     segments: list[Segment],
     clip_paths: list[Path],
     out_path: Path,
-    max_speed: float = 1.85,
-    max_drift_ms: int = 350,
+    max_speed: float = 1.35,
+    max_drift_ms: int = 550,
 ) -> float:
-    """Align synthesized clips tightly to subtitle timestamps with zero overlap and bounded drift."""
+    """Align synthesized clips tightly to subtitle timestamps with natural speed and bounded drift."""
     if not segments:
         raise ValueError("No segments to mix.")
 
     from concurrent.futures import ThreadPoolExecutor
 
+    silence_trim = (
+        "silenceremove=start_periods=1:start_silence=0.04:start_threshold=-42dB,"
+        "areverse,"
+        "silenceremove=start_periods=1:start_silence=0.06:start_threshold=-42dB,"
+        "areverse"
+    )
+
     with tempfile.TemporaryDirectory(prefix="vot_uk_mix_") as tmp:
         tmp_dir = Path(tmp)
         gap_ms = 30
 
-        # Probe all clip durations in parallel
-        with ThreadPoolExecutor(max_workers=FFMPEG_WORKERS) as pool:
-            clip_durs = list(pool.map(probe_duration, clip_paths))
+        # Trim edge-tts dead air FIRST so duration measurement matches actual speech (no false speedup!)
+        def _trim_and_probe(idx_and_clip: tuple[int, Path]) -> tuple[Path, float]:
+            idx, clip = idx_and_clip
+            trimmed = tmp_dir / f"trim_{idx:04d}.wav"
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-i", str(clip),
+                    "-filter:a", silence_trim,
+                    "-ar", "24000", "-ac", "1",
+                    str(trimmed),
+                ],
+                capture_output=True,
+                check=True,
+            )
+            return trimmed, probe_duration(trimmed)
 
-        # Compute exact non-overlapping placements & ffmpeg filter chains sequentially (fast CPU math)
+        with ThreadPoolExecutor(max_workers=FFMPEG_WORKERS) as pool:
+            trimmed_results = list(pool.map(_trim_and_probe, enumerate(clip_paths)))
+
+        # Compute exact non-overlapping placements & gentle ffmpeg filter chains
         jobs: list[tuple[int, int, Path, Path, list[str]]] = []
         cursor_ms = 0
-        for idx, (seg, clip, clip_dur) in enumerate(zip(segments, clip_paths, clip_durs)):
+        for idx, (seg, (trimmed_clip, clip_dur)) in enumerate(zip(segments, trimmed_results)):
             orig_start_ms = max(0, int(round(seg.start * 1000)))
             actual_start_ms = min(max(orig_start_ms, cursor_ms), orig_start_ms + max_drift_ms)
 
@@ -660,14 +682,7 @@ def align_and_mix_sync(
                 slot_dur = max(seg.duration, clip_dur)
 
             adj = tmp_dir / f"adj_{idx:04d}.wav"
-            # trim leading/trailing dead air that edge-tts inserts around every phrase
-            silence_trim = (
-                "silenceremove=start_periods=1:start_silence=0.04:start_threshold=-42dB,"
-                "areverse,"
-                "silenceremove=start_periods=1:start_silence=0.06:start_threshold=-42dB,"
-                "areverse"
-            )
-            filters: list[str] = [silence_trim]
+            filters: list[str] = []
             if clip_dur > slot_dur:
                 speed = min(max_speed, clip_dur / slot_dur)
                 filters.append(build_atempo_chain(speed))
@@ -682,15 +697,19 @@ def align_and_mix_sync(
                 filters.append(f"afade=t=out:st={fade_start:.3f}:d=0.08")
                 expected_dur = hard_cap
 
-            jobs.append((idx, actual_start_ms, clip, adj, filters))
+            jobs.append((idx, actual_start_ms, trimmed_clip, adj, filters))
             cursor_ms = actual_start_ms + int(round(expected_dur * 1000)) + gap_ms
 
         def _render_clip(job: tuple[int, int, Path, Path, list[str]]) -> tuple[int, Path]:
-            _idx, start_ms, clip, adj, filters = job
-            cmd = ["ffmpeg", "-y", "-i", str(clip)]
-            if filters:
-                cmd += ["-filter:a", ",".join(filters)]
-            cmd += ["-ar", "24000", "-ac", "1", str(adj)]
+            _idx, start_ms, src_wav, adj, filters = job
+            if not filters:
+                return (start_ms, src_wav)
+            cmd = [
+                "ffmpeg", "-y", "-i", str(src_wav),
+                "-filter:a", ",".join(filters),
+                "-ar", "24000", "-ac", "1",
+                str(adj),
+            ]
             subprocess.run(cmd, capture_output=True, check=True)
             return (start_ms, adj)
 
