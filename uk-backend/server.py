@@ -172,12 +172,14 @@ def transcribe_with_groq_sync(
             subprocess.run(ff_cmd, capture_output=True, timeout=60, check=True)
 
         audio_bytes = mp3_path.read_bytes()
-        data: dict[str, object] = {
-            "model": "whisper-large-v3-turbo",
-            "response_format": "verbose_json",
-        }
+        data: list[tuple[str, str]] = [
+            ("model", "whisper-large-v3-turbo"),
+            ("response_format", "verbose_json"),
+            ("timestamp_granularities[]", "word"),
+            ("timestamp_granularities[]", "segment"),
+        ]
         if preferred_lang and preferred_lang.lower() not in {"auto", ""}:
-            data["language"] = preferred_lang.lower().split("-")[0]
+            data.append(("language", preferred_lang.lower().split("-")[0]))
 
         last_err = ""
         for offset in range(len(keys)):
@@ -202,6 +204,7 @@ def transcribe_with_groq_sync(
                 payload = r.json()
                 detected_lang = str(payload.get("language") or preferred_lang or "en").lower()[:2]
                 raw_segs = payload.get("segments") or []
+                raw_words = payload.get("words") or []
                 hallucination_re = re.compile(
                     r"^(?:"
                     r"thanks?(?:\s+you)?\s+for\s+watching[.!]*|"
@@ -233,8 +236,23 @@ def transcribe_with_groq_sync(
                     if norm and norm == prev_norm:
                         continue
                     prev_norm = norm
-                    start = float(item.get("start") or 0.0)
-                    end = float(item.get("end") or (start + 2.0))
+                    seg_start = float(item.get("start") or 0.0)
+                    seg_end = float(item.get("end") or (seg_start + 2.0))
+                    # Snap segment start/end to actual word timestamps so Whisper doesn't start speaking early at 0.0s over intro music/breaths
+                    if raw_words:
+                        seg_words = [
+                            w
+                            for w in raw_words
+                            if isinstance(w, dict)
+                            and "start" in w
+                            and "end" in w
+                            and (seg_start - 0.15) <= ((float(w["start"]) + float(w["end"])) * 0.5) <= (seg_end + 0.15)
+                        ]
+                        if seg_words:
+                            seg_start = max(seg_start, float(seg_words[0]["start"]))
+                            seg_end = max(seg_start + 0.2, float(seg_words[-1]["end"]))
+                    start = seg_start
+                    end = seg_end
                     if max_dur and start >= max_dur:
                         break
                     if max_dur:
@@ -376,6 +394,7 @@ def translate_segments_deepl(segments: list[Segment], source_lang: str, api_key:
         payload: dict[str, object] = {
             "text": [s.text for s in batch],
             "target_lang": "UK",
+            "context": "Concise spoken video voice-over dubbing. Translate naturally and briefly without adding extra filler words.",
         }
         if deepl_src and deepl_src in {
             "AR", "BG", "CS", "DA", "DE", "EL", "EN", "ES", "ET", "FI", "FR",
@@ -651,8 +670,8 @@ def align_and_mix_sync(
     segments: list[Segment],
     clip_paths: list[Path],
     out_path: Path,
-    max_speed: float = 1.35,
-    max_drift_ms: int = 550,
+    max_speed: float = 1.18,
+    max_drift_ms: int = 850,
 ) -> float:
     """Align synthesized clips tightly to subtitle timestamps with natural speed and bounded drift."""
     if not segments:
@@ -661,7 +680,8 @@ def align_and_mix_sync(
     from concurrent.futures import ThreadPoolExecutor
 
     silence_trim = (
-        "silenceremove=start_periods=1:start_silence=0.04:start_threshold=-42dB,"
+        "silenceremove=start_periods=1:start_silence=0.04:start_threshold=-42dB"
+        ":stop_periods=-1:stop_duration=0.30:stop_silence=0.16:stop_threshold=-42dB,"
         "areverse,"
         "silenceremove=start_periods=1:start_silence=0.06:start_threshold=-42dB,"
         "areverse"
@@ -705,10 +725,21 @@ def align_and_mix_sync(
 
             adj = tmp_dir / f"adj_{idx:04d}.wav"
             filters: list[str] = []
-            if clip_dur > slot_dur:
-                speed = min(max_speed, clip_dur / slot_dur)
-                filters.append(build_atempo_chain(speed))
-                expected_dur = clip_dur / speed
+            current_drift_ms = max(0, actual_start_ms - orig_start_ms)
+            remaining_drift_s = max(0.0, (max_drift_ms - current_drift_ms) / 1000.0)
+            # Use a small portion of remaining drift slack before applying any speedup so short Reels speak at 1.0x natural pace
+            comfortable_dur = (
+                slot_dur + min(0.35, remaining_drift_s * 0.55)
+                if idx + 1 < len(segments)
+                else max(slot_dur, clip_dur)
+            )
+            if clip_dur > comfortable_dur:
+                speed = min(max_speed, clip_dur / comfortable_dur)
+                if speed > 1.02:
+                    filters.append(build_atempo_chain(speed))
+                    expected_dur = clip_dur / speed
+                else:
+                    expected_dur = clip_dur
             else:
                 expected_dur = clip_dur
 
