@@ -47,8 +47,8 @@ function getServicesCached(): ServiceConf[] {
   if (!servicesCache) {
     const base = getService();
     const host = window.location.hostname;
-    const isMetaVideoSite = /(^|\.)(instagram\.com|threads\.net|threads\.com)$/i.test(host);
-    if (isMetaVideoSite) {
+    const isMetaOrReddit = /(^|\.)(instagram\.com|threads\.net|threads\.com|reddit\.com)$/i.test(host);
+    if (isMetaOrReddit) {
       // selector must be empty so overlay mounts inside video.parentElement (not inside <video>!)
       // rawResult prevents getVideoData from doubling service.url + href
       servicesCache = [
@@ -56,7 +56,7 @@ function getServicesCached(): ServiceConf[] {
         {
           host: "custom" as ServiceConf["host"],
           url: `${window.location.origin}/`,
-          match: /^https?:\/\/(?:www\.)?(?:instagram\.com|threads\.net|threads\.com)\//i,
+          match: /^https?:\/\/(?:[\w-]+\.)?(?:instagram\.com|threads\.net|threads\.com|reddit\.com)\//i,
           selector: "",
           rawResult: true,
         } as ServiceConf,
