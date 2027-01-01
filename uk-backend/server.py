@@ -353,13 +353,31 @@ def fetch_transcript(
     return merge_into_sentences(segments), lang_code.split("-")[0]
 
 
+def clamp_non_overlapping_segments(segments: list[Segment]) -> list[Segment]:
+    """Sort segments and clamp rolling caption end-times (e.g. YouTube json3) so seg[i].end never overlaps seg[i+1].start."""
+    if not segments:
+        return []
+    ordered = sorted(segments, key=lambda s: (s.start, s.end))
+    cleaned: list[Segment] = []
+    for seg in ordered:
+        if cleaned and abs(seg.start - cleaned[-1].start) < 0.04 and seg.text == cleaned[-1].text:
+            continue
+        cleaned.append(seg)
+    for i in range(len(cleaned) - 1):
+        nxt_start = cleaned[i + 1].start
+        if cleaned[i].end > nxt_start:
+            cleaned[i].end = max(cleaned[i].start + 0.12, nxt_start)
+    return cleaned
+
+
 def merge_into_sentences(
     segments: list[Segment],
-    max_gap: float = 1.6,
-    max_duration: float = 18.0,
-    max_chars: int = 360,
+    max_gap: float = 0.45,
+    max_duration: float = 6.5,
+    max_chars: int = 145,
 ) -> list[Segment]:
-    """Merge short caption lines into complete sentences for natural Ukrainian grammar."""
+    """Merge tiny caption fragments into tight dubbing phrases (<=6.5s) so timestamps stay locked to the speaker."""
+    segments = clamp_non_overlapping_segments(segments)
     if not segments:
         return []
 
@@ -369,10 +387,12 @@ def merge_into_sentences(
         gap = seg.start - prev.end
         combined_dur = seg.end - prev.start
         combined_len = len(prev.text) + 1 + len(seg.text)
-        ends_sentence = prev.text.endswith((".", "!", "?", "…"))
+        ends_sentence = prev.text.endswith((".", "!", "?", "…", ";", ":"))
+        ends_clause_long = prev.text.endswith(",") and (len(prev.text) >= 55 or (prev.end - prev.start) >= 2.8)
 
         if (
             not ends_sentence
+            and not ends_clause_long
             and gap <= max_gap
             and combined_dur <= max_duration
             and combined_len <= max_chars
@@ -382,7 +402,7 @@ def merge_into_sentences(
         else:
             merged.append(seg)
 
-    return merged
+    return clamp_non_overlapping_segments(merged)
 
 
 def translate_segments_deepl(segments: list[Segment], source_lang: str, api_key: str) -> list[Segment]:
@@ -718,7 +738,7 @@ async def synthesize_clip(
     voice_name: str,
     out_path: Path,
     sem: asyncio.Semaphore,
-    rate: str = "+0%",
+    rate: str = "+4%",
 ) -> None:
     async with sem:
         communicate = edge_tts.Communicate(text=text, voice=voice_name, rate=rate)
@@ -761,8 +781,8 @@ def align_and_mix_sync(
     segments: list[Segment],
     clip_paths: list[Path],
     out_path: Path,
-    max_speed: float = 1.18,
-    max_drift_ms: int = 850,
+    max_speed: float = 1.32,
+    max_drift_ms: int = 320,
 ) -> float:
     """Align synthesized clips tightly to subtitle timestamps with natural speed and bounded drift."""
     if not segments:
@@ -803,7 +823,7 @@ def align_and_mix_sync(
         with ThreadPoolExecutor(max_workers=FFMPEG_WORKERS) as pool:
             trimmed_results = list(pool.map(_trim_and_probe, enumerate(clip_paths)))
 
-        # Compute exact non-overlapping placements & gentle ffmpeg filter chains
+        # Compute exact non-overlapping placements & tight sync filter chains
         jobs: list[tuple[int, int, Path, Path, list[str]]] = []
         cursor_ms = 0
         for idx, (seg, (trimmed_clip, clip_dur)) in enumerate(zip(segments, trimmed_results)):
@@ -811,8 +831,8 @@ def align_and_mix_sync(
             actual_start_ms = min(max(orig_start_ms, cursor_ms), orig_start_ms + max_drift_ms)
 
             if idx + 1 < len(segments):
-                next_orig_ms = max(orig_start_ms + 350, int(round(segments[idx + 1].start * 1000)))
-                slot_dur = max(0.35, (next_orig_ms - actual_start_ms - gap_ms) / 1000.0)
+                next_orig_ms = max(actual_start_ms + 250, int(round(segments[idx + 1].start * 1000)))
+                slot_dur = max(0.25, (next_orig_ms - actual_start_ms - gap_ms) / 1000.0)
             else:
                 slot_dur = max(seg.duration, clip_dur)
 
@@ -820,15 +840,15 @@ def align_and_mix_sync(
             filters: list[str] = []
             current_drift_ms = max(0, actual_start_ms - orig_start_ms)
             remaining_drift_s = max(0.0, (max_drift_ms - current_drift_ms) / 1000.0)
-            # Use a small portion of remaining drift slack before applying any speedup so short Reels speak at 1.0x natural pace
+            # Tight target slot keeps cumulative lag near 0ms while allowing tiny 80ms breathing room when completely in sync
             comfortable_dur = (
-                slot_dur + min(0.35, remaining_drift_s * 0.55)
+                slot_dur + min(0.08, remaining_drift_s * 0.25)
                 if idx + 1 < len(segments)
                 else max(slot_dur, clip_dur)
             )
             if clip_dur > comfortable_dur:
-                speed = min(max_speed, clip_dur / comfortable_dur)
-                if speed > 1.02:
+                speed = min(max_speed, clip_dur / max(0.20, slot_dur))
+                if speed > 1.015:
                     filters.append(build_atempo_chain(speed))
                     expected_dur = clip_dur / speed
                 else:
@@ -836,12 +856,15 @@ def align_and_mix_sync(
             else:
                 expected_dur = clip_dur
 
-            hard_cap = slot_dur + (max_drift_ms / 1000.0)
-            if idx + 1 < len(segments) and expected_dur > hard_cap:
-                fade_start = max(0.05, hard_cap - 0.08)
-                filters.append(f"atrim=0:{hard_cap:.3f}")
-                filters.append(f"afade=t=out:st={fade_start:.3f}:d=0.08")
-                expected_dur = hard_cap
+            # Hard cap must NEVER exceed next_orig_ms + max_drift_ms so lag cannot accumulate across segments!
+            if idx + 1 < len(segments):
+                max_end_ms = int(round(segments[idx + 1].start * 1000)) + max_drift_ms - gap_ms
+                hard_cap = max(0.22, (max_end_ms - actual_start_ms) / 1000.0)
+                if expected_dur > hard_cap:
+                    fade_start = max(0.04, hard_cap - 0.06)
+                    filters.append(f"atrim=0:{hard_cap:.3f}")
+                    filters.append(f"afade=t=out:st={fade_start:.3f}:d=0.06")
+                    expected_dur = hard_cap
 
             jobs.append((idx, actual_start_ms, trimmed_clip, adj, filters))
             cursor_ms = actual_start_ms + int(round(expected_dur * 1000)) + gap_ms

@@ -7,7 +7,7 @@
 // @name:ru        [VOT] - Закадровый перевод видео
 // @name:zh        [VOT] - 配音翻译
 // @namespace      vot
-// @version        1.12.39
+// @version        1.12.40
 // @author         Toil, SashaXser, MrSoczekXD, mynovelhost, sodapng
 // @description    Fork of voice-over-translation with Ukrainian Edge TTS backend (Ostap / Polina)
 // @description:de Sieh dir Videos in anderen Sprachen mit Voice-over-Übersetzung und Untertiteln in jedem Browser an
@@ -288,7 +288,7 @@
 // @grant          GM.xmlHttpRequest
 // @grant          window.focus
 // ==/UserScript==
-(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"d313c248-ade6-44f8-8960-6518c9aaa398",l:291}}}catch(e){}})();
+(function(){try{var g=globalThis,k=Symbol.for("vot.debugIds"),s=(new Error().stack||"").replace(/(extension:\/\/)[^\/\s]+/g,"$1extension");if(s){g[k]||Object.defineProperty(g,k,{value:{}});g[k][s]={d:"26bae31d-2dbf-40b5-a7e3-39515aee1793",l:291}}}catch(e){}})();
 
 var vot = (function(exports) {
 	Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
@@ -11600,7 +11600,7 @@ var vot = (function(exports) {
 	}
 	function getRuntimeInfo() {
 		return {
-			version: "1.12.39",
+			version: "1.12.40",
 			environment: "master",
 			env: getEnvironmentInfo$1(),
 			debugIds: readDebugIdRegistry()
@@ -11611,7 +11611,7 @@ var vot = (function(exports) {
 			method: "POST",
 			headers: {
 				"Content-Type": "application/x-sentry-envelope",
-				"X-Sentry-Auth": buildAuthHeader("1.12.39")
+				"X-Sentry-Auth": buildAuthHeader("1.12.40")
 			},
 			body: buildEnvelope(event),
 			forceGmXhr: true,
@@ -12127,7 +12127,7 @@ var vot = (function(exports) {
 		return buildVersion || scriptVersion || "unknown";
 	}
 	function getRuntimeLocaleVersion() {
-		return resolveRuntimeLocaleVersion(String("1.12.39"), String(getGMInfo()?.script?.version || ""));
+		return resolveRuntimeLocaleVersion(String("1.12.40"), String(getGMInfo()?.script?.version || ""));
 	}
 	var LocalizationProvider = class {
 		lang;
@@ -33753,6 +33753,12 @@ var vot = (function(exports) {
 		}
 		return findBy(nonAsr, "en") || findBy(tracks, "en") || findBy(nonAsr, "ru") || findBy(tracks, "ru") || findBy(nonAsr, "uk") || findBy(tracks, "uk") || nonAsr[0] || tracks[0];
 	}
+	function clampSegments(out) {
+		if (out.length <= 1) return out;
+		out.sort((a, b) => a.start - b.start || a.end - b.end);
+		for (let i = 0; i < out.length - 1; i++) if (out[i].end > out[i + 1].start) out[i].end = Math.max(out[i].start + .12, out[i + 1].start);
+		return out;
+	}
 	function parseJson3(body) {
 		const data = JSON.parse(body);
 		const out = [];
@@ -33768,7 +33774,7 @@ var vot = (function(exports) {
 				text
 			});
 		}
-		return out;
+		return clampSegments(out);
 	}
 	function parseXmlCaptions(body) {
 		const doc = new DOMParser().parseFromString(body, "text/xml");
@@ -33785,10 +33791,11 @@ var vot = (function(exports) {
 				text
 			});
 		}
-		return out;
+		return clampSegments(out);
 	}
 	async function tryFetchCaptionUrl(url) {
-		const candidates = url.includes("fmt=") ? [url] : [`${url}${url.includes("?") ? "&" : "?"}fmt=json3`, url];
+		const cleanUrl = url.includes("/api/timedtext") ? url.replace(/([?&])tlang=[^&]*&?/g, "$1").replace(/[?&]$/, "") : url;
+		const candidates = cleanUrl.includes("fmt=") ? [cleanUrl] : [`${cleanUrl}${cleanUrl.includes("?") ? "&" : "?"}fmt=json3`, cleanUrl];
 		for (const candidate of candidates) try {
 			const res = await fetch(candidate, { credentials: "include" });
 			if (!res.ok) continue;
@@ -44511,7 +44518,7 @@ var vot = (function(exports) {
 	function createDefaultUpdaterInfo() {
 		return {
 			checkedAt: 0,
-			remoteVersion: "1.12.39"
+			remoteVersion: "1.12.40"
 		};
 	}
 	var [updaterInfo, setUpdaterInfo] = createStore(createDefaultUpdaterInfo());
@@ -44527,7 +44534,7 @@ var vot = (function(exports) {
 	function canCheckUpdate() {
 		return Date.now() - updaterInfo.checkedAt >= UPDATE_CHECK_INTERVAL;
 	}
-	var getAvailableUpdate = (version) => compareVersions(version, "1.12.39") > 0 ? version : false;
+	var getAvailableUpdate = (version) => compareVersions(version, "1.12.40") > 0 ? version : false;
 	async function checkUpdate() {
 		if (!canCheckUpdate()) return getAvailableUpdate(updaterInfo.remoteVersion);
 		let remoteVersion;
@@ -50550,4 +50557,4 @@ var vot = (function(exports) {
 	exports.bootstrapContentScript = bootstrapContentScript;
 	return exports;
 })({});
-//# debugId=d313c248-ade6-44f8-8960-6518c9aaa398
+//# debugId=26bae31d-2dbf-40b5-a7e3-39515aee1793

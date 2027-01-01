@@ -91,9 +91,20 @@ function pickCaptionTrack(tracks: CaptionTrack[], preferredLang?: string): Capti
   );
 }
 
+function clampSegments(out: RawSegment[]): RawSegment[] {
+  if (out.length <= 1) return out;
+  out.sort((a, b) => a.start - b.start || a.end - b.end);
+  for (let i = 0; i < out.length - 1; i++) {
+    if (out[i].end > out[i + 1].start) {
+      out[i].end = Math.max(out[i].start + 0.12, out[i + 1].start);
+    }
+  }
+  return out;
+}
+
 function parseJson3(body: string): RawSegment[] {
   const data = JSON.parse(body) as {
-    events?: Array<{ tStartMs?: number; dDurationMs?: number; segs?: Array<{ utf8?: string }> }>;
+    events?: Array<{ tStartMs?: number; dDurationMs?: number; aAppend?: number; segs?: Array<{ utf8?: string }> }>;
   };
   const out: RawSegment[] = [];
   for (const ev of data.events || []) {
@@ -108,7 +119,7 @@ function parseJson3(body: string): RawSegment[] {
     const dur = Math.max(0.25, (ev.dDurationMs || 2000) / 1000);
     out.push({ start, end: start + dur, text });
   }
-  return out;
+  return clampSegments(out);
 }
 
 function parseXmlCaptions(body: string): RawSegment[] {
@@ -127,11 +138,17 @@ function parseXmlCaptions(body: string): RawSegment[] {
     const dur = Math.max(0.25, Number.parseFloat(node.getAttribute("dur") || "2"));
     out.push({ start, end: start + dur, text });
   }
-  return out;
+  return clampSegments(out);
 }
 
 async function tryFetchCaptionUrl(url: string): Promise<RawSegment[] | null> {
-  const candidates = url.includes("fmt=") ? [url] : [`${url}${url.includes("?") ? "&" : "?"}fmt=json3`, url];
+  // Strip YouTube's &tlang=... parameter if user had YouTube CC auto-translate enabled so DeepL gets clean original text!
+  const cleanUrl = url.includes("/api/timedtext")
+    ? url.replace(/([?&])tlang=[^&]*&?/g, "$1").replace(/[?&]$/, "")
+    : url;
+  const candidates = cleanUrl.includes("fmt=")
+    ? [cleanUrl]
+    : [`${cleanUrl}${cleanUrl.includes("?") ? "&" : "?"}fmt=json3`, cleanUrl];
   for (const candidate of candidates) {
     try {
       const res = await fetch(candidate, { credentials: "include" });
