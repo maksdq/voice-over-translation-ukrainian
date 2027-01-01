@@ -32,7 +32,7 @@ CACHE_DIR.mkdir(parents=True, exist_ok=True)
 LOW_RAM = os.environ.get("LOW_RAM", "0").strip().lower() in {"1", "true", "yes"}
 DISABLE_SERVER_YTDLP = os.environ.get("DISABLE_SERVER_YTDLP", "0").strip().lower() in {"1", "true", "yes"}
 FFMPEG_WORKERS = int(os.environ.get("FFMPEG_WORKERS", "2" if LOW_RAM else "6"))
-TTS_CONCURRENCY = int(os.environ.get("TTS_CONCURRENCY", "10"))
+TTS_CONCURRENCY = int(os.environ.get("TTS_CONCURRENCY", "8"))
 MAX_CONCURRENT_JOBS = int(os.environ.get("MAX_CONCURRENT_JOBS", "1" if LOW_RAM else "3"))
 # previews are lightweight and I/O-bound: allow 3 concurrent previews so users never block each other
 PREVIEW_SEMAPHORE = asyncio.Semaphore(int(os.environ.get("MAX_CONCURRENT_PREVIEWS", "3")))
@@ -310,6 +310,11 @@ def clean_caption_text(text: str) -> str:
     return cleaned
 
 
+def has_speakable_text(text: str) -> bool:
+    """Return True only if text contains at least one letter or digit (prevents Edge TTS NoAudioReceived on '...' or emoji)."""
+    return any(ch.isalpha() or ch.isdigit() for ch in (text or ""))
+
+
 def fetch_transcript(
     video_id: str,
     max_duration: float | None = None,
@@ -442,7 +447,7 @@ def translate_segments_deepl(segments: list[Segment], source_lang: str, api_key:
         for seg, tr_obj in zip(batch, translations):
             seg.uk_text = clean_caption_text(tr_obj.get("text") or "")
 
-    segments[:] = [s for s in segments if s.uk_text]
+    segments[:] = [s for s in segments if has_speakable_text(s.uk_text)]
     print(f"[translate] DeepL translated {len(segments)} segments to Ukrainian")
     return segments
 
@@ -451,7 +456,7 @@ def translate_segments_sync(segments: list[Segment], source_lang: str = "en") ->
     if source_lang == "uk":
         for seg in segments:
             seg.uk_text = clean_caption_text(seg.text)
-        segments[:] = [s for s in segments if s.uk_text]
+        segments[:] = [s for s in segments if has_speakable_text(s.uk_text)]
         return segments
 
     deepl_key = os.environ.get("DEEPL_API_KEY", "").strip()
@@ -505,8 +510,8 @@ def translate_segments_sync(segments: list[Segment], source_lang: str = "en") ->
         if _has_cyrillic(cleaned):
             cyr_count += 1
 
-    # drop any segment that became empty after cleaning
-    segments[:] = [s for s in segments if s.uk_text]
+    # drop any segment that became empty or punctuation-only after cleaning
+    segments[:] = [s for s in segments if has_speakable_text(s.uk_text)]
 
     print(f"[translate] Translated {cyr_count}/{len(segments)} segments to Ukrainian")
     if cyr_count == 0 and segments:
@@ -733,6 +738,28 @@ def detect_segment_voices_sync(
     _assign_voices_from_wav(wav_path, segments, label=video_id)
 
 
+def _write_silent_mp3(out_path: Path, dur_s: float = 0.25) -> None:
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=24000:cl=mono",
+            "-t",
+            f"{dur_s:.2f}",
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            "128k",
+            str(out_path),
+        ],
+        capture_output=True,
+        check=True,
+    )
+
+
 async def synthesize_clip(
     text: str,
     voice_name: str,
@@ -740,9 +767,38 @@ async def synthesize_clip(
     sem: asyncio.Semaphore,
     rate: str = "+4%",
 ) -> None:
+    clean_txt = (text or "").strip()
+    if not has_speakable_text(clean_txt):
+        await asyncio.to_thread(_write_silent_mp3, out_path)
+        return
+
     async with sem:
-        communicate = edge_tts.Communicate(text=text, voice=voice_name, rate=rate)
-        await communicate.save(str(out_path))
+        for attempt in range(3):
+            try_text = (
+                clean_txt
+                if attempt == 0
+                else re.sub(r"[^\w\s.,!?'-]", " ", clean_txt).strip()
+            )
+            if not has_speakable_text(try_text):
+                break
+            try_rate = rate if attempt < 2 else "+0%"
+            try:
+                communicate = edge_tts.Communicate(
+                    text=try_text, voice=voice_name, rate=try_rate
+                )
+                await communicate.save(str(out_path))
+                if out_path.exists() and out_path.stat().st_size > 200:
+                    return
+            except Exception as exc:
+                if attempt == 2:
+                    print(
+                        f"[tts] Edge TTS failed after 3 attempts on {try_text[:40]!r} ({exc}); inserting silence fallback"
+                    )
+                else:
+                    await asyncio.sleep(0.4 * (attempt + 1))
+
+    # Never let a single unpronounceable segment crash an entire 20-minute full build!
+    await asyncio.to_thread(_write_silent_mp3, out_path)
 
 
 def probe_duration(path: Path) -> float:
@@ -1113,7 +1169,7 @@ async def _build_translation_mp3_unlocked(
                 voice_detected=bool(item.get("voice_detected")),
             )
             for item in cached_items
-            if (item.get("uk_text") or "").strip()
+            if has_speakable_text(item.get("uk_text") or "")
         ]
         loaded_voices = any(s.voice_detected for s in segments)
         print(f"[translate] Loaded {len(segments)} cached translated segments (voices_detected={loaded_voices})")
@@ -1177,6 +1233,11 @@ async def _build_translation_mp3_unlocked(
             ),
             encoding="utf-8",
         )
+
+    segments = [s for s in segments if has_speakable_text(s.uk_text)]
+    if not segments:
+        _save_skip_cache(video_id, "У відео не знайдено мовлення")
+        raise FileNotFoundError("У відео не знайдено мовлення")
 
     sem = asyncio.Semaphore(TTS_CONCURRENCY)
     with tempfile.TemporaryDirectory(prefix="vot_uk_clips_") as tmp:

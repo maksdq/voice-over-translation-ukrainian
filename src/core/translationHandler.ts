@@ -868,7 +868,10 @@ export class VOTTranslationHandler {
         (tracks) => {
           if (tracks.ostapUrl) {
             ostapUrl = tracks.ostapUrl;
-            if (currentGender === "ostap") applyIfActive(ostapUrl);
+            // Always upgrade away from the 3-minute preview if polinaUrl isn't ready yet!
+            if (currentGender === "ostap" || !polinaUrl) {
+              applyIfActive(ostapUrl);
+            }
           }
           if (tracks.polinaUrl) {
             polinaUrl = tracks.polinaUrl;
