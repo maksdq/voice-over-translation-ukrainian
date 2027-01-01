@@ -10,6 +10,10 @@ const blobUrlCache = new Map<string, string>();
 const activePollTimers = new Map<string, ReturnType<typeof setInterval>>();
 
 export type UkVoiceMode = "auto" | "ostap" | "polina";
+export type UkTranslationResponse = VideoTranslationResponse & {
+  hasServerVoices?: boolean;
+};
+const serverVoicesCache = new Set<string>();
 
 type RawSegment = {
   start: number;
@@ -290,8 +294,13 @@ function pollFullAudioInBackground(
         url?: string;
         polinaReady?: boolean;
         polinaUrl?: string;
+        hasServerVoices?: boolean;
         running?: boolean;
       };
+
+      if (data?.hasServerVoices) {
+        serverVoicesCache.add(key);
+      }
 
       const updates: { ostapUrl?: string; polinaUrl?: string } = {};
       if (!gotOstap && data?.ready && data.url) {
@@ -301,7 +310,7 @@ function pollFullAudioInBackground(
         updates.ostapUrl = fullBlobUrl;
         console.log("[VOT-UK] full Ostap/auto audio ready:", key);
       }
-      if (!gotPolina && data?.polinaReady && data.polinaUrl) {
+      if (!gotPolina && !data?.hasServerVoices && data?.polinaReady && data.polinaUrl) {
         gotPolina = true;
         const polinaBlobUrl = await fetchAudioBlobUrl(data.polinaUrl);
         blobUrlCache.set(`${videoId}:polina:full`, polinaBlobUrl);
@@ -313,7 +322,10 @@ function pollFullAudioInBackground(
         onTracksReady?.(updates);
       }
 
-      if (gotOstap && (voice !== "auto" || gotPolina || !data?.running)) {
+      if (
+        gotOstap &&
+        (voice !== "auto" || gotPolina || Boolean(data?.hasServerVoices) || !data?.running)
+      ) {
         clearInterval(timer);
         activePollTimers.delete(key);
       }
@@ -599,7 +611,7 @@ export async function requestUkTranslation(
   onTracksReady?: (tracks: { ostapUrl?: string; polinaUrl?: string }) => void,
   videoEl?: HTMLVideoElement,
   skipIfUk = false,
-): Promise<VideoTranslationResponse> {
+): Promise<UkTranslationResponse> {
   const isYt = isYoutubeVideo(videoData) && /^[A-Za-z0-9_-]{11}$/.test(videoData.videoId || "");
   const isMetaReddit = isMetaOrRedditHost();
   const rawVideoUrl = isMetaReddit
@@ -637,6 +649,7 @@ export async function requestUkTranslation(
       translated: true,
       url: fullCached,
       translationId: `uk-${target}-full`,
+      hasServerVoices: serverVoicesCache.has(`${target}:${voice}`),
     };
   }
 
@@ -664,15 +677,23 @@ export async function requestUkTranslation(
         translated?: boolean;
         url?: string;
         translationId?: string;
+        hasServerVoices?: boolean;
       };
       if (checkData?.translated && checkData.url) {
+        if (checkData.hasServerVoices) {
+          serverVoicesCache.add(`${target}:${voice}`);
+        }
         const blobUrl = await fetchAudioBlobUrl(checkData.url);
         blobUrlCache.set(`${baseKey}:full`, blobUrl);
+        if (voice === "auto" && !checkData.hasServerVoices) {
+          pollFullAudioInBackground(target, voice, onTracksReady);
+        }
         return {
           status: VideoTranslationStatus.FINISHED,
           translated: true,
           url: blobUrl,
           translationId: checkData.translationId || `uk-${target}-full`,
+          hasServerVoices: Boolean(checkData.hasServerVoices),
         };
       }
     } catch {
@@ -729,6 +750,7 @@ export async function requestUkTranslation(
     url?: string;
     translationId?: string;
     fullReady?: boolean;
+    hasServerVoices?: boolean;
     message?: string;
   } = {};
   if (rawText) {
@@ -750,13 +772,16 @@ export async function requestUkTranslation(
     };
   }
 
+  if (data.hasServerVoices) {
+    serverVoicesCache.add(`${target}:${voice}`);
+  }
   const blobUrl = await fetchAudioBlobUrl(data.url);
   if (data.fullReady) {
     blobUrlCache.set(`${baseKey}:full`, blobUrl);
     onTracksReady?.({ ostapUrl: blobUrl });
   }
-  // always poll when auto so polina track is fetched as soon as background build completes
-  if (!data.fullReady || voice === "auto") {
+  // poll full audio (or Polina track on YouTube where server doesn't have audio)
+  if (!data.fullReady || (voice === "auto" && !data.hasServerVoices)) {
     pollFullAudioInBackground(target, voice, onTracksReady);
   }
 
@@ -765,5 +790,6 @@ export async function requestUkTranslation(
     translated: true,
     url: blobUrl,
     translationId: data.translationId || `uk-${target}`,
+    hasServerVoices: Boolean(data.hasServerVoices),
   };
 }

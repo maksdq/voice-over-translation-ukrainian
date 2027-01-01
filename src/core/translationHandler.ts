@@ -41,8 +41,8 @@ import { mapVotClientErrorForUi } from "./translationClientError";
 import { notifyTranslationFailureIfNeeded } from "./translationErrors";
 import { TranslationEtaCountdown } from "./translationEtaCountdown";
 import { createTranslationPollState } from "./translationPollScheduler";
-import { requestUkTranslation } from "./ukBackend";
-import { startGenderSwitcher } from "./ukGenderSwitcher";
+import { isYoutubeVideo, requestUkTranslation } from "./ukBackend";
+import { startGenderSwitcher, stopGenderSwitcher } from "./ukGenderSwitcher";
 
 type TranslateVideoImplOptions = {
   disableLivelyVoice?: boolean;
@@ -860,6 +860,7 @@ export class VOTTranslationHandler {
             | undefined
         )?.includes("uk"),
       );
+      stopGenderSwitcher();
       const response = await requestUkTranslation(
         videoData,
         "auto",
@@ -881,10 +882,22 @@ export class VOTTranslationHandler {
         ostapUrl = response.url;
       }
 
-      startGenderSwitcher(this.videoHandler.video, (nextVoice) => {
-        currentGender = nextVoice;
-        applyIfActive(nextVoice === "polina" ? polinaUrl : ostapUrl);
-      });
+      // Only run browser WebAudio pitch switcher on YouTube when server hasn't already diarized Ostap/Polina per segment!
+      // This avoids WebAudio MediaElementSource hijacking/crackling on Instagram, TikTok, Reddit, Threads, X, etc.
+      if (
+        response.translated &&
+        isYoutubeVideo(videoData) &&
+        !response.hasServerVoices
+      ) {
+        startGenderSwitcher(
+          this.videoHandler.video,
+          (nextVoice) => {
+            currentGender = nextVoice;
+            applyIfActive(nextVoice === "polina" ? polinaUrl : ostapUrl);
+          },
+          this.videoHandler.getAudioContext(),
+        );
+      }
 
       return { response, useLivelyVoice: false, livelyDisabled: true };
     }

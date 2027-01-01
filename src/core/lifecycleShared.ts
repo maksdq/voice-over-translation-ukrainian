@@ -1,5 +1,6 @@
 import type { OverlayViewControls } from "../components/OverlayView/OverlayView";
 import logger from "../utils/logger";
+import { stopGenderSwitcher } from "./ukGenderSwitcher";
 
 export type LifecycleTranslationResetHost = {
   videoData?: unknown;
@@ -24,6 +25,7 @@ function resetLifecycleTranslation(
     host.videoData = undefined;
   }
 
+  stopGenderSwitcher();
   const stopping = host.stopTranslation();
   if (stopping) {
     stopping.catch((exception) => {

@@ -73,6 +73,7 @@ class Segment:
     text: str
     uk_text: str = ""
     voice: str = "ostap"
+    voice_detected: bool = False
 
     @property
     def duration(self) -> float:
@@ -162,14 +163,21 @@ def transcribe_with_groq_sync(
         if not downloaded:
             raise RuntimeError("yt-dlp did not download any audio")
 
-        # compress to lightweight 16kHz mono 32kbps mp3 (10 min ~= 2.4 MB, well under Groq's 25 MB limit)
+        # compress to lightweight 16kHz mono 32kbps mp3 for Groq + 16kHz mono WAV for local YIN gender detection
         mp3_path = Path(tmp) / "groq_in.mp3"
+        wav_path = Path(tmp) / "groq_in.wav"
         if downloaded[0] != mp3_path:
             ff_cmd = ["ffmpeg", "-y", "-i", str(downloaded[0])]
             if max_dur:
                 ff_cmd += ["-t", str(int(max_dur) + 5)]
             ff_cmd += ["-ar", "16000", "-ac", "1", "-b:a", "32k", str(mp3_path)]
             subprocess.run(ff_cmd, capture_output=True, timeout=60, check=True)
+
+        ff_wav = ["ffmpeg", "-y", "-i", str(downloaded[0])]
+        if max_dur:
+            ff_wav += ["-t", str(int(max_dur) + 5)]
+        ff_wav += ["-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(wav_path)]
+        subprocess.run(ff_wav, capture_output=True, timeout=60, check=False)
 
         audio_bytes = mp3_path.read_bytes()
         data: list[tuple[str, str]] = [
@@ -260,6 +268,8 @@ def transcribe_with_groq_sync(
                     segs.append(Segment(start=start, end=max(start + 0.2, end), text=text))
 
                 merged = merge_into_sentences(segs)
+                if merged and wav_path.exists() and wav_path.stat().st_size > 4000:
+                    _assign_voices_from_wav(wav_path, merged, label=video_url[:48])
                 print(f"[groq] Transcribed {len(merged)} segments (lang={detected_lang})")
                 return merged, detected_lang
             except Exception as exc:
@@ -528,64 +538,92 @@ def download_analysis_audio(video_id: str, max_dur: float | None = None) -> Path
         return None
 
 
-def _estimate_segment_f0_hz(samples: "object", sr: int) -> float | None:
+def _estimate_segment_f0_yin(samples: "object", sr: int) -> tuple[float | None, int]:
+    """Estimate median F0 (Hz) and voiced frame count using YIN CMNDF first-minimum (immune to 2T subharmonic errors)."""
     import numpy as np
 
     arr = samples
     if len(arr) < sr // 10:
-        return None
+        return None, 0
 
-    frame_len = int(sr * 0.04)  # 40ms frames
-    hop = int(sr * 0.025)       # 25ms hop
-    min_lag = max(1, int(sr / 300.0))  # 300 Hz max
-    max_lag = min(frame_len - 1, int(sr / 75.0))  # 75 Hz min
+    frame_len = int(sr * 0.045)  # 45ms frame
+    w = frame_len // 2
+    if w < 32:
+        return None, 0
+    hop = int(sr * 0.025)
+    min_lag = max(2, int(sr / 310.0))      # 310 Hz ceiling
+    max_lag = min(w - 2, int(sr / 75.0))   # 75 Hz floor
+    if min_lag >= max_lag:
+        return None, 0
+
+    # Precompute FFT bandpass mask (85 Hz .. 900 Hz) to strip bass drums & music highs
+    bp_freqs = np.fft.rfftfreq(frame_len, d=1.0 / sr)
+    bp_mask = ((bp_freqs >= 85.0) & (bp_freqs <= 900.0)).astype(np.float32)
+    fft_n = 1 << (2 * w).bit_length()
+    taus = np.arange(1, w + 1, dtype=np.float64)
 
     pitches: list[float] = []
-    # Cap frames per segment for speed on long merged sentences
     starts = range(0, max(1, len(arr) - frame_len), hop)
-    step = max(1, len(starts) // 40)
+    step = max(1, len(starts) // 45)
     for start in starts[::step]:
-        frame = arr[start : start + frame_len]
-        rms = float(np.sqrt(np.mean(frame * frame)))
-        if rms < 0.015:
+        raw_frame = arr[start : start + frame_len]
+        if float(np.sqrt(np.mean(raw_frame * raw_frame))) < 0.012:
             continue
-        frame = frame - float(np.mean(frame))
-        # FFT-based autocorrelation (very fast)
-        fft_size = 1 << (frame_len * 2 - 1).bit_length()
-        spec = np.fft.rfft(frame, n=fft_size)
-        ac = np.fft.irfft(spec * np.conj(spec))[:frame_len]
-        if ac[0] <= 1e-8:
+        spec_bp = np.fft.rfft(raw_frame - float(np.mean(raw_frame))) * bp_mask
+        frame = np.fft.irfft(spec_bp, n=frame_len)
+        if float(np.sqrt(np.mean(frame * frame))) < 0.008:
             continue
-        ac = ac / ac[0]
-        window = ac[min_lag : max_lag + 1]
-        if window.size == 0:
+
+        x0 = frame[:w]
+        e0 = float(np.dot(x0, x0))
+        if e0 <= 1e-9:
             continue
-        peak_idx = int(np.argmax(window))
-        peak_val = float(window[peak_idx])
-        if peak_val < 0.55:
+        cs = np.concatenate(([0.0], np.cumsum(frame * frame)))
+        e_tau = cs[w : 2 * w + 1] - cs[0 : w + 1]
+        fx0 = np.fft.rfft(x0, n=fft_n)
+        fx = np.fft.rfft(frame[: 2 * w], n=fft_n)
+        cross = np.fft.irfft(np.conj(fx0) * fx, n=fft_n)[: w + 1]
+
+        d = np.maximum(0.0, e0 + e_tau - 2.0 * cross)
+        cum = np.cumsum(d[1:])
+        cmndf = np.ones(w + 1, dtype=np.float64)
+        cmndf[1:] = np.where(cum > 1e-12, d[1:] * taus / cum, 1.0)
+
+        # YIN first-minimum search below strict periodicity threshold (rejects music/noise and 2T subharmonics!)
+        chosen_tau = -1
+        tau = min_lag
+        while tau <= max_lag:
+            if cmndf[tau] < 0.17:
+                while tau + 1 <= max_lag and cmndf[tau + 1] <= cmndf[tau]:
+                    tau += 1
+                chosen_tau = tau
+                break
+            tau += 1
+
+        if chosen_tau < 0:
             continue
-        lag = min_lag + peak_idx
-        hz = sr / lag
-        if 75.0 <= hz <= 300.0:
+
+        # Parabolic refinement
+        refined = float(chosen_tau)
+        if 1 < chosen_tau < w:
+            y0, y1, y2 = cmndf[chosen_tau - 1], cmndf[chosen_tau], cmndf[chosen_tau + 1]
+            denom = 2.0 * (2.0 * y1 - y2 - y0)
+            if abs(denom) > 1e-9:
+                refined = chosen_tau + (y0 - y2) / denom
+
+        hz = sr / max(1.0, refined)
+        if 75.0 <= hz <= 310.0:
             pitches.append(hz)
 
-    if len(pitches) < 3:
-        return None
-    return float(np.median(pitches))
+    if len(pitches) < 2:
+        return None, len(pitches)
+    return float(np.median(pitches)), len(pitches)
 
 
-def detect_segment_voices_sync(
-    video_id: str,
-    segments: list[Segment],
-    max_dur: float | None = None,
-) -> None:
-    """Assign 'ostap' (male) or 'polina' (female) to each segment via F0 pitch median."""
-    if not segments:
-        return
-    wav_path = download_analysis_audio(video_id, max_dur=max_dur)
-    if not wav_path:
-        return
-
+def _assign_voices_from_wav(wav_path: Path, segments: list[Segment], label: str = "") -> bool:
+    """Assign 'ostap' (male) or 'polina' (female) per segment with YIN F0 + single-speaker dominance smoothing."""
+    if not segments or not wav_path.exists():
+        return False
     try:
         import wave
 
@@ -595,31 +633,84 @@ def detect_segment_voices_sync(
             sr = wf.getframerate()
             raw = wf.readframes(wf.getnframes())
         audio = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+        if len(audio) < sr // 5:
+            return False
 
-        prev_voice = "ostap"
-        ostap_cnt = 0
-        polina_cnt = 0
+        estimates: list[tuple[float | None, int]] = []
+        ostap_frames = 0
+        polina_frames = 0
         for seg in segments:
             s_idx = max(0, int(seg.start * sr))
             e_idx = min(len(audio), int(seg.end * sr))
-            hz = _estimate_segment_f0_hz(audio[s_idx:e_idx], sr)
-            if hz is None:
-                seg.voice = prev_voice
-            elif hz < 150.0:
-                seg.voice = "ostap"
-            elif hz > 160.0:
-                seg.voice = "polina"
-            else:
-                seg.voice = prev_voice
-            prev_voice = seg.voice
-            if seg.voice == "polina":
-                polina_cnt += 1
-            else:
-                ostap_cnt += 1
+            hz, nf = _estimate_segment_f0_yin(audio[s_idx:e_idx], sr)
+            estimates.append((hz, nf))
+            if hz is not None and nf >= 2:
+                if hz < 156.0:
+                    ostap_frames += nf
+                elif hz > 168.0:
+                    polina_frames += nf
 
-        print(f"[gender] {video_id}: ostap={ostap_cnt}, polina={polina_cnt}")
+        total_conf = ostap_frames + polina_frames
+        if total_conf == 0:
+            return False
+
+        # If >=82% of voiced speech frames belong to one gender, lock the whole clip to that speaker (no random mid-monologue flips!)
+        dominant_only: str | None = None
+        if polina_frames >= 3 and ostap_frames < max(3, int(total_conf * 0.18)):
+            dominant_only = "polina"
+        elif ostap_frames >= 3 and polina_frames < max(3, int(total_conf * 0.18)):
+            dominant_only = "ostap"
+
+        default_voice = "polina" if polina_frames > ostap_frames else "ostap"
+        if dominant_only:
+            for seg in segments:
+                seg.voice = dominant_only
+                seg.voice_detected = True
+        else:
+            # Multi-speaker dialogue: assign confident segments first, then fill uncertain ones from neighbors
+            raw_voices: list[str | None] = []
+            for hz, nf in estimates:
+                if hz is not None and nf >= 2:
+                    if hz < 160.0:
+                        raw_voices.append("ostap")
+                    elif hz > 166.0:
+                        raw_voices.append("polina")
+                    else:
+                        raw_voices.append(None)
+                else:
+                    raw_voices.append(None)
+
+            last_known = next((v for v in raw_voices if v is not None), default_voice)
+            for idx, seg in enumerate(segments):
+                v = raw_voices[idx] or last_known
+                seg.voice = v
+                seg.voice_detected = True
+                last_known = v
+
+        ostap_cnt = sum(1 for s in segments if s.voice == "ostap")
+        polina_cnt = sum(1 for s in segments if s.voice == "polina")
+        print(
+            f"[gender] {label or wav_path.stem}: ostap={ostap_cnt} ({ostap_frames}f), "
+            f"polina={polina_cnt} ({polina_frames}f)"
+        )
+        return True
     except Exception as exc:
-        print(f"[gender] F0 analysis failed for {video_id}: {exc}")
+        print(f"[gender] YIN F0 analysis failed for {label or wav_path.name}: {exc}")
+        return False
+
+
+def detect_segment_voices_sync(
+    video_id: str,
+    segments: list[Segment],
+    max_dur: float | None = None,
+) -> None:
+    """Assign 'ostap' (male) or 'polina' (female) to each segment via YIN F0 pitch median."""
+    if not segments:
+        return
+    wav_path = download_analysis_audio(video_id, max_dur=max_dur)
+    if not wav_path:
+        return
+    _assign_voices_from_wav(wav_path, segments, label=video_id)
 
 
 async def synthesize_clip(
@@ -679,19 +770,20 @@ def align_and_mix_sync(
 
     from concurrent.futures import ThreadPoolExecutor
 
+    # Trim ONLY leading & trailing TTS dead air (never mid-clip stop_periods, which chops soft consonants and causes rasping!)
     silence_trim = (
-        "silenceremove=start_periods=1:start_silence=0.04:start_threshold=-42dB"
-        ":stop_periods=-1:stop_duration=0.30:stop_silence=0.16:stop_threshold=-42dB,"
+        "silenceremove=start_periods=1:start_silence=0.05:start_threshold=-45dB,"
         "areverse,"
-        "silenceremove=start_periods=1:start_silence=0.06:start_threshold=-42dB,"
+        "silenceremove=start_periods=1:start_silence=0.08:start_threshold=-45dB,"
         "areverse"
     )
+    master_limiter = "volume=0.90,alimiter=limit=0.95:attack=5:release=50:level=disabled"
 
     with tempfile.TemporaryDirectory(prefix="vot_uk_mix_") as tmp:
         tmp_dir = Path(tmp)
         gap_ms = 30
 
-        # Trim edge-tts dead air FIRST so duration measurement matches actual speech (no false speedup!)
+        # Trim edge-tts dead air FIRST in 32-bit float WAV so zero samples ever clip at 0 dBFS
         def _trim_and_probe(idx_and_clip: tuple[int, Path]) -> tuple[Path, float]:
             idx, clip = idx_and_clip
             trimmed = tmp_dir / f"trim_{idx:04d}.wav"
@@ -699,6 +791,7 @@ def align_and_mix_sync(
                 [
                     "ffmpeg", "-y", "-i", str(clip),
                     "-filter:a", silence_trim,
+                    "-c:a", "pcm_f32le",
                     "-ar", "24000", "-ac", "1",
                     str(trimmed),
                 ],
@@ -760,6 +853,7 @@ def align_and_mix_sync(
             cmd = [
                 "ffmpeg", "-y", "-i", str(src_wav),
                 "-filter:a", ",".join(filters),
+                "-c:a", "pcm_f32le",
                 "-ar", "24000", "-ac", "1",
                 str(adj),
             ]
@@ -769,7 +863,7 @@ def align_and_mix_sync(
         with ThreadPoolExecutor(max_workers=FFMPEG_WORKERS) as pool:
             adjusted = list(pool.map(_render_clip, jobs))
 
-        # Mix all adjusted clips in batches of 40 so long videos never hit ffmpeg limits
+        # Mix all adjusted clips in 32-bit float batches of 40 so atempo/amix never hard-clips
         chunk_size = 40
         chunk_wavs: list[Path] = []
         for c_idx in range(0, len(adjusted), chunk_size):
@@ -793,6 +887,8 @@ def align_and_mix_sync(
                     fc,
                     "-map",
                     "[out]",
+                    "-c:a",
+                    "pcm_f32le",
                     "-ar",
                     "24000",
                     "-ac",
@@ -812,10 +908,16 @@ def align_and_mix_sync(
                     "-y",
                     "-i",
                     str(chunk_wavs[0]),
+                    "-filter:a",
+                    master_limiter,
+                    "-ar",
+                    "24000",
+                    "-ac",
+                    "1",
                     "-c:a",
                     "libmp3lame",
                     "-b:a",
-                    "128k",
+                    "160k",
                     str(tmp_mp3),
                 ],
                 capture_output=True,
@@ -827,7 +929,7 @@ def align_and_mix_sync(
             for i, cw in enumerate(chunk_wavs):
                 inputs += ["-i", str(cw)]
                 labels.append(f"[{i}:a]")
-            fc = f"{''.join(labels)}amix=inputs={len(labels)}:normalize=0:dropout_transition=0[out]"
+            fc = f"{''.join(labels)}amix=inputs={len(labels)}:normalize=0:dropout_transition=0,{master_limiter}[out]"
             subprocess.run(
                 [
                     "ffmpeg",
@@ -837,10 +939,14 @@ def align_and_mix_sync(
                     fc,
                     "-map",
                     "[out]",
+                    "-ar",
+                    "24000",
+                    "-ac",
+                    "1",
                     "-c:a",
                     "libmp3lame",
                     "-b:a",
-                    "128k",
+                    "160k",
                     str(tmp_mp3),
                 ],
                 capture_output=True,
@@ -981,12 +1087,13 @@ async def _build_translation_mp3_unlocked(
                 text=item["text"],
                 uk_text=item["uk_text"],
                 voice=item.get("voice") or "ostap",
+                voice_detected=bool(item.get("voice_detected")),
             )
             for item in cached_items
             if (item.get("uk_text") or "").strip()
         ]
-        loaded_voices = all("voice" in item for item in cached_items)
-        print(f"[translate] Loaded {len(segments)} cached translated segments")
+        loaded_voices = any(s.voice_detected for s in segments)
+        print(f"[translate] Loaded {len(segments)} cached translated segments (voices_detected={loaded_voices})")
 
     need_save_json = False
     if not segments:
@@ -1038,6 +1145,7 @@ async def _build_translation_mp3_unlocked(
                         "text": s.text,
                         "uk_text": s.uk_text,
                         "voice": s.voice,
+                        "voice_detected": s.voice_detected,
                     }
                     for s in segments
                 ],
@@ -1069,6 +1177,20 @@ async def _build_translation_mp3_unlocked(
     return mp3_name, dur, len(segments), elapsed, False
 
 
+def _has_server_detected_voices(video_id: str) -> bool:
+    for suffix in ("full", "180s"):
+        p = CACHE_DIR / f"{video_id}_{suffix}.json"
+        if not p.exists():
+            continue
+        try:
+            items = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(items, list) and any(isinstance(x, dict) and x.get("voice_detected") for x in items):
+                return True
+        except Exception:
+            pass
+    return False
+
+
 def schedule_full_background(
     video_id: str,
     alias: str,
@@ -1077,8 +1199,13 @@ def schedule_full_background(
 ) -> None:
     full_name, full_path, _ = cache_names(video_id, alias, None)
     polina_name, polina_path, _ = cache_names(video_id, "polina", None)
+    server_voices = _has_server_detected_voices(video_id)
     need_primary = not (full_path.exists() and full_path.stat().st_size > 1000)
-    need_polina = alias == "auto" and not (polina_path.exists() and polina_path.stat().st_size > 1000)
+    need_polina = (
+        alias == "auto"
+        and not server_voices
+        and not (polina_path.exists() and polina_path.stat().st_size > 1000)
+    )
     if not need_primary and not need_polina:
         return
 
@@ -1132,6 +1259,7 @@ async def handle_status(request: web.Request) -> web.Response:
 
     ready = full_path.exists() and full_path.stat().st_size > 1000
     polina_ready = polina_path.exists() and polina_path.stat().st_size > 1000
+    server_voices = _has_server_detected_voices(video_id)
     task = BACKGROUND_TASKS.get(f"{full_name}:chain") or BACKGROUND_TASKS.get(full_name)
     running = bool(task and not task.done())
 
@@ -1141,6 +1269,7 @@ async def handle_status(request: web.Request) -> web.Response:
             "url": f"{base_url}/audio/{full_name}" if ready else None,
             "polinaReady": polina_ready,
             "polinaUrl": f"{base_url}/audio/{polina_name}" if polina_ready else None,
+            "hasServerVoices": server_voices,
             "translationId": f"uk-{video_id}-{alias}-full" if ready else None,
             "running": running,
         },
@@ -1240,9 +1369,10 @@ async def handle_translate(request: web.Request) -> web.Response:
     # If the full audio is already cached, serve it immediately (and ensure polina builds in background for auto)
     if full_path.exists() and full_path.stat().st_size > 1000:
         print(f"[translate] Cache HIT {full_name}")
+        server_voices = _has_server_detected_voices(video_id)
         polina_name, polina_path, _ = cache_names(video_id, "polina", None)
         polina_ready = polina_path.exists() and polina_path.stat().st_size > 1000
-        if alias == "auto" and not polina_ready:
+        if alias == "auto" and not polina_ready and not server_voices:
             schedule_full_background(video_id, alias, from_lang)
         return web.json_response(
             {
@@ -1251,6 +1381,7 @@ async def handle_translate(request: web.Request) -> web.Response:
                 "url": f"{base_url}/audio/{full_name}",
                 "polinaReady": polina_ready,
                 "polinaUrl": f"{base_url}/audio/{polina_name}" if polina_ready else None,
+                "hasServerVoices": server_voices,
                 "translationId": f"uk-{video_id}-{alias}-full",
                 "fullReady": True,
                 "message": "cached",
@@ -1304,11 +1435,12 @@ async def handle_translate(request: web.Request) -> web.Response:
                 mp3_name = full_name
                 full_ready = True
 
+        server_voices = _has_server_detected_voices(video_id)
         # Kick off full background generation while the user starts watching the preview!
         if preview_dur and not full_ready:
             schedule_full_background(video_id, alias, from_lang, video_url)
-        elif alias == "auto" and full_ready:
-            # still build polina in background for short videos
+        elif alias == "auto" and full_ready and not server_voices:
+            # still build polina in background for YouTube short videos without server diarization
             schedule_full_background(video_id, alias, from_lang, video_url)
 
         return web.json_response(
@@ -1321,6 +1453,7 @@ async def handle_translate(request: web.Request) -> web.Response:
                 "segments": seg_count,
                 "elapsed": round(elapsed, 2),
                 "fullReady": full_ready,
+                "hasServerVoices": server_voices,
                 "message": "cached" if was_cached else "",
             },
             headers=CORS_HEADERS,
